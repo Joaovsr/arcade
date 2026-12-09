@@ -78,6 +78,7 @@ export interface RenderFrame {
   readonly ghostY: number | null;
   readonly lockProgress: number;
   readonly phase: GamePhase['kind'];
+  readonly pieceId: number;
 }
 
 export type EngineEvent =

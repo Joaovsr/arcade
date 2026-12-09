@@ -140,6 +140,8 @@ export class TetrisEngine {
   private gravityMs = 0;
   private lockMs = 0;
   private lockResets = 0;
+  private pieceId = 0;
+  private gravityPaused = false;
 
   private lastHudSnapshot: HudSnapshot;
 
@@ -189,6 +191,7 @@ export class TetrisEngine {
       ghostY,
       lockProgress,
       phase: this.phase.kind,
+      pieceId: activePiece !== null ? this.pieceId : 0,
     };
   }
 
@@ -216,6 +219,8 @@ export class TetrisEngine {
     this.gravityMs = 0;
     this.lockMs = 0;
     this.lockResets = 0;
+    this.pieceId = 0;
+    this.gravityPaused = false;
 
     this.spawnPiece(this.bag.next());
     this.emit({ kind: 'start' });
@@ -277,6 +282,10 @@ export class TetrisEngine {
     }
     this.phase = { kind: this.phase.returnTo };
     this.emitHudIfChanged();
+  }
+
+  setGravityPaused(paused: boolean): void {
+    this.gravityPaused = paused;
   }
 
   setBestScore(score: number): void {
@@ -352,34 +361,36 @@ export class TetrisEngine {
       }
     }
 
-    if (this.isGrounded(this.active)) {
-      this.gravityMs = 0;
-      this.lockMs += deltaMs;
-      if (this.lockMs >= LOCK_DELAY_MS) {
-        this.lockActivePiece();
-      }
-    } else {
-      this.lockMs = 0;
-      this.gravityMs += deltaMs;
-      const interval = getDropIntervalMs(this.level);
-
-      while (this.gravityMs >= interval && !this.isGrounded(this.active)) {
-        this.gravityMs -= interval;
-        this.active = {
-          kind: this.active.kind,
-          rotation: this.active.rotation,
-          x: this.active.x,
-          y: this.active.y + 1,
-        };
-      }
-
+    if (!this.gravityPaused) {
       if (this.isGrounded(this.active)) {
-        const overflowMs = this.gravityMs;
         this.gravityMs = 0;
-        if (overflowMs > 0) {
-          this.lockMs += overflowMs;
-          if (this.lockMs >= LOCK_DELAY_MS) {
-            this.lockActivePiece();
+        this.lockMs += deltaMs;
+        if (this.lockMs >= LOCK_DELAY_MS) {
+          this.lockActivePiece();
+        }
+      } else {
+        this.lockMs = 0;
+        this.gravityMs += deltaMs;
+        const interval = getDropIntervalMs(this.level);
+
+        while (this.gravityMs >= interval && !this.isGrounded(this.active)) {
+          this.gravityMs -= interval;
+          this.active = {
+            kind: this.active.kind,
+            rotation: this.active.rotation,
+            x: this.active.x,
+            y: this.active.y + 1,
+          };
+        }
+
+        if (this.isGrounded(this.active)) {
+          const overflowMs = this.gravityMs;
+          this.gravityMs = 0;
+          if (overflowMs > 0) {
+            this.lockMs += overflowMs;
+            if (this.lockMs >= LOCK_DELAY_MS) {
+              this.lockActivePiece();
+            }
           }
         }
       }
@@ -637,6 +648,7 @@ export class TetrisEngine {
     const candidateYs = [spawn.y, spawn.y - 1];
     for (const candidateY of candidateYs) {
       if (this.canPlace(kind, 0, spawn.x, candidateY)) {
+        this.pieceId += 1;
         this.active = {
           kind,
           rotation: 0,
