@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
+import type { AiController } from '../ai/AiController';
 import type { TetrisEngine } from '../engine/TetrisEngine';
 import {
   BOARD_COLS,
@@ -17,6 +18,7 @@ interface GameBoardProps {
   readonly renderer: BoardRenderer;
   readonly keyboard: KeyboardController;
   readonly touch: TouchController;
+  readonly aiController: AiController;
   readonly cellSizeRef: RefObject<number>;
   readonly phase: GamePhase;
   readonly stats: GameStats;
@@ -33,6 +35,7 @@ export function GameBoard({
   renderer,
   keyboard,
   touch,
+  aiController,
   cellSizeRef,
   phase,
   stats,
@@ -106,6 +109,7 @@ export function GameBoard({
 
       keyboard.update(deltaMs);
       touch.update(deltaMs);
+      aiController.update(deltaMs);
       engine.tick(deltaMs);
 
       const canvas = canvasRef.current;
@@ -129,7 +133,7 @@ export function GameBoard({
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [engine, renderer, keyboard, touch, cellSizeRef]);
+  }, [engine, renderer, keyboard, touch, aiController, cellSizeRef]);
 
   return (
     <div ref={stageRef} className="board-stage">

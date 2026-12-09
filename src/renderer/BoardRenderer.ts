@@ -1,6 +1,8 @@
+import { getPieceCells } from '../engine/tetrominoes';
 import {
   BOARD_COLS,
   BOARD_VISIBLE_ROWS,
+  type ActivePiece,
   type EngineEvent,
   type RenderFrame,
 } from '../engine/types';
@@ -67,6 +69,7 @@ export class BoardRenderer {
   private dropBump: DropBump | null = null;
   private tetrisPulseAgeMs = 0;
   private tetrisPulseDurationMs = 0;
+  private aiTarget: ActivePiece | null = null;
 
   constructor(options?: BoardRenderOptions) {
     this.options = options ?? DEFAULT_OPTIONS;
@@ -86,6 +89,10 @@ export class BoardRenderer {
       this.lockFlashes = [];
       this.lineClears = [];
     }
+  }
+
+  setAiTarget(target: ActivePiece | null): void {
+    this.aiTarget = target;
   }
 
   resetEffects(): void {
@@ -226,6 +233,10 @@ export class BoardRenderer {
       frame.ghostY !== frame.active.y
     ) {
       drawGhostPiece(ctx, frame.active, frame.ghostY, cellSize);
+    }
+
+    if (this.aiTarget !== null && frame.phase === 'playing') {
+      this.renderAiTarget(ctx, this.aiTarget, cellSize);
     }
 
     if (frame.active !== null) {
@@ -390,6 +401,72 @@ export class BoardRenderer {
     }
 
     ctx.stroke();
+    ctx.restore();
+  }
+
+  private renderAiTarget(
+    ctx: CanvasRenderingContext2D,
+    target: ActivePiece,
+    cellSize: number,
+  ): void {
+    const cells = getPieceCells(target.kind, target.rotation);
+    const color = this.options.themeColors.accentSecondary || '#22D3EE';
+    const inset = cellSize >= 8 ? 1.5 : 0.75;
+    const bw = Math.max(2, cellSize - inset * 2);
+    const radius = Math.min(bw / 2, Math.max(2, Math.round(cellSize * 0.14)));
+    const dashLen = Math.max(2.5, cellSize * 0.16);
+    const gapLen = Math.max(2, cellSize * 0.12);
+    const tickLen = Math.max(3, Math.min(6, cellSize * 0.22));
+    const outlineWidth = Math.max(1, Math.min(1.5, cellSize * 0.05));
+    const tickWidth = Math.max(1.25, Math.min(2, cellSize * 0.065));
+
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+
+    for (const cell of cells) {
+      const gx = target.x + cell.x;
+      const gy = target.y + cell.y;
+      if (gy < 0 || gy >= BOARD_VISIBLE_ROWS || gx < 0 || gx >= BOARD_COLS) {
+        continue;
+      }
+
+      const bx = gx * cellSize + inset;
+      const by = gy * cellSize + inset;
+
+      traceRoundedRect(ctx, bx, by, bw, bw, radius);
+      ctx.globalAlpha = 0.1;
+      ctx.fill();
+
+      ctx.globalAlpha = 0.78;
+      ctx.lineWidth = outlineWidth;
+      ctx.setLineDash([dashLen, gapLen]);
+      traceRoundedRect(ctx, bx, by, bw, bw, radius);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 0.96;
+      ctx.lineWidth = tickWidth;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bx, by + tickLen);
+      ctx.lineTo(bx, by);
+      ctx.lineTo(bx + tickLen, by);
+
+      ctx.moveTo(bx + bw - tickLen, by);
+      ctx.lineTo(bx + bw, by);
+      ctx.lineTo(bx + bw, by + tickLen);
+
+      ctx.moveTo(bx + bw, by + bw - tickLen);
+      ctx.lineTo(bx + bw, by + bw);
+      ctx.lineTo(bx + bw - tickLen, by + bw);
+
+      ctx.moveTo(bx + tickLen, by + bw);
+      ctx.lineTo(bx, by + bw);
+      ctx.lineTo(bx, by + bw - tickLen);
+      ctx.stroke();
+    }
+
     ctx.restore();
   }
 

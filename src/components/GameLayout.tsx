@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { AiRuntimeStatus } from '../ai/types';
 import type { GameAction, HudSnapshot } from '../engine/types';
 import { formatKeyCode } from '../input/keyLabels';
 import type { KeyBindings } from '../storage/types';
@@ -17,7 +18,13 @@ interface GameLayoutProps {
   readonly isMuted: boolean;
   readonly isFullscreen: boolean;
   readonly fullscreenSupported: boolean;
+  readonly aiPanelOpen: boolean;
+  readonly aiEnabled: boolean;
+  readonly aiStatus: AiRuntimeStatus;
   readonly board: ReactNode;
+  readonly aiPanel: ReactNode;
+  readonly onToggleAiPanel: () => void;
+  readonly onCloseAiPanel: () => void;
   readonly onToggleMute: () => void;
   readonly onOpenSettings: () => void;
   readonly onToggleFullscreen: () => void;
@@ -35,7 +42,13 @@ export function GameLayout({
   isMuted,
   isFullscreen,
   fullscreenSupported,
+  aiPanelOpen,
+  aiEnabled,
+  aiStatus,
   board,
+  aiPanel,
+  onToggleAiPanel,
+  onCloseAiPanel,
   onToggleMute,
   onOpenSettings,
   onToggleFullscreen,
@@ -54,6 +67,10 @@ export function GameLayout({
         isMuted={isMuted}
         isFullscreen={isFullscreen}
         fullscreenSupported={fullscreenSupported}
+        aiPanelOpen={aiPanelOpen}
+        aiEnabled={aiEnabled}
+        aiStatus={aiStatus}
+        onToggleAiPanel={onToggleAiPanel}
         onToggleMute={onToggleMute}
         onOpenSettings={onOpenSettings}
         onToggleFullscreen={onToggleFullscreen}
@@ -105,7 +122,7 @@ export function GameLayout({
         </div>
       </div>
 
-      <main className="stage-main">
+      <main className="stage-main" data-ai-open={aiPanelOpen ? 'true' : 'false'}>
         <aside className="stage-col stage-col-left" aria-label="Reserva e progresso">
           <HoldPanel
             piece={hold}
@@ -143,7 +160,21 @@ export function GameLayout({
             />
           </div>
         </aside>
+
+        {aiPanelOpen && (
+          <aside className="stage-col stage-col-ai ai-panel-drawer" aria-label="Agente IA">
+            {aiPanel}
+          </aside>
+        )}
       </main>
+
+      {aiPanelOpen && (
+        <div
+          className="ai-drawer-scrim"
+          onClick={onCloseAiPanel}
+          aria-hidden="true"
+        />
+      )}
 
       <KeyboardHints bindings={bindings} />
 

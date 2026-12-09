@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AiController } from './ai/AiController';
+import type { AiConfig, AiSnapshot } from './ai/types';
 import { AudioEngine } from './audio/AudioEngine';
+import { AiLogPanel } from './components/AiLogPanel';
 import { GameBoard } from './components/GameBoard';
 import { GameLayout } from './components/GameLayout';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -22,6 +25,15 @@ const THEME_META_COLOR: Readonly<Record<ThemeId, string>> = {
   'slate-light': '#F5F7FB',
 };
 
+function isTextInputFocused(): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = active.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable;
+}
+
 function readBoardThemeColors(): BoardThemeColors {
   const styles = getComputedStyle(document.documentElement);
   return {
@@ -36,6 +48,7 @@ export function App() {
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [highScore, setHighScore] = useState<HighScoreRecord>(() => loadHighScore());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(
     () => typeof document !== 'undefined' && document.fullscreenElement !== null,
   );
@@ -59,8 +72,19 @@ export function App() {
     () => new TetrisEngine({ initialBestScore: highScore.bestScore }),
   );
   const [renderer] = useState(() => new BoardRenderer());
+  const [aiController] = useState(
+    () =>
+      new AiController({
+        engine,
+        onTargetChange: (target) => {
+          renderer.setAiTarget(target);
+        },
+      }),
+  );
   const [hud, setHud] = useState<HudSnapshot>(() => engine.getHudSnapshot());
+  const [aiSnapshot, setAiSnapshot] = useState<AiSnapshot>(() => aiController.getSnapshot());
   const phaseKindRef = useRef<GamePhase['kind']>(hud.phase.kind);
+  const aiEnabledRef = useRef<boolean>(aiSnapshot.config.enabled);
 
   const handleActionRef = useRef<(action: GameAction) => void>(() => undefined);
 
@@ -71,6 +95,7 @@ export function App() {
         onAction: (action) => handleActionRef.current(action),
         isEnabled: () =>
           !settingsOpenRef.current &&
+          !isTextInputFocused() &&
           (phaseKindRef.current === 'playing' || phaseKindRef.current === 'paused'),
       }),
   );
@@ -93,6 +118,9 @@ export function App() {
       if (!settingsOpenRef.current) {
         engine.togglePause();
       }
+      return;
+    }
+    if (aiEnabledRef.current) {
       return;
     }
     engine.dispatch(action);
@@ -141,6 +169,15 @@ export function App() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    const unsubscribe = aiController.subscribe((snapshot) => {
+      aiEnabledRef.current = snapshot.config.enabled;
+      setAiSnapshot(snapshot);
+    });
+    void aiController.refreshServerStatus();
+    return unsubscribe;
+  }, [aiController]);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -343,6 +380,56 @@ export function App() {
     [touch],
   );
 
+  const ensurePlayingForAi = useCallback(() => {
+    keyboard.reset();
+    touch.releaseAll();
+    const currentPhase = engine.getHudSnapshot().phase.kind;
+    if (currentPhase === 'menu' || currentPhase === 'gameover') {
+      engine.setBestScore(highScoreRef.current.bestScore);
+      engine.start();
+    } else if (currentPhase === 'paused') {
+      engine.resume();
+    }
+  }, [engine, keyboard, touch]);
+
+  const handleToggleAiPanel = useCallback(() => {
+    setAiPanelOpen((open) => !open);
+  }, []);
+
+  const handleCloseAiPanel = useCallback(() => {
+    setAiPanelOpen(false);
+  }, []);
+
+  const handleToggleAiEnabled = useCallback(() => {
+    unlockAudio();
+    const willEnable = !aiController.getSnapshot().config.enabled;
+    if (willEnable) {
+      ensurePlayingForAi();
+    }
+    aiController.toggleEnabled();
+  }, [aiController, ensurePlayingForAi, unlockAudio]);
+
+  const handleTriggerSingleMove = useCallback(() => {
+    unlockAudio();
+    ensurePlayingForAi();
+    aiController.triggerSingleMove();
+  }, [aiController, ensurePlayingForAi, unlockAudio]);
+
+  const handleClearAiLogs = useCallback(() => {
+    aiController.clearLogs();
+  }, [aiController]);
+
+  const handleChangeAiConfig = useCallback(
+    (patch: Partial<AiConfig>) => {
+      if (patch.enabled === true) {
+        unlockAudio();
+        ensurePlayingForAi();
+      }
+      aiController.setConfig(patch);
+    },
+    [aiController, ensurePlayingForAi, unlockAudio],
+  );
+
   return (
     <>
       <GameLayout
@@ -351,6 +438,11 @@ export function App() {
         isMuted={isMuted}
         isFullscreen={isFullscreen}
         fullscreenSupported={fullscreenSupported}
+        aiPanelOpen={aiPanelOpen}
+        aiEnabled={aiSnapshot.config.enabled}
+        aiStatus={aiSnapshot.status}
+        onToggleAiPanel={handleToggleAiPanel}
+        onCloseAiPanel={handleCloseAiPanel}
         onToggleMute={handleToggleMute}
         onOpenSettings={handleOpenSettings}
         onToggleFullscreen={handleToggleFullscreen}
@@ -364,6 +456,7 @@ export function App() {
             renderer={renderer}
             keyboard={keyboard}
             touch={touch}
+            aiController={aiController}
             cellSizeRef={cellSizeRef}
             phase={hud.phase}
             stats={hud.stats}
@@ -373,6 +466,16 @@ export function App() {
             onConfirmRestart={handleConfirmRestart}
             onCancelRestart={handleCancelRestart}
             onOpenSettings={handleOpenSettings}
+          />
+        }
+        aiPanel={
+          <AiLogPanel
+            snapshot={aiSnapshot}
+            onToggleEnabled={handleToggleAiEnabled}
+            onTriggerSingleMove={handleTriggerSingleMove}
+            onClearLogs={handleClearAiLogs}
+            onChangeConfig={handleChangeAiConfig}
+            onClose={handleCloseAiPanel}
           />
         }
       />

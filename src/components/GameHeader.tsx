@@ -1,5 +1,7 @@
+import type { AiRuntimeStatus } from '../ai/types';
 import type { GamePhase, GameStats } from '../engine/types';
 import {
+  BotIcon,
   ExitFullscreenIcon,
   FullscreenIcon,
   PauseIcon,
@@ -15,6 +17,10 @@ interface GameHeaderProps {
   readonly isMuted: boolean;
   readonly isFullscreen: boolean;
   readonly fullscreenSupported: boolean;
+  readonly aiPanelOpen: boolean;
+  readonly aiEnabled: boolean;
+  readonly aiStatus: AiRuntimeStatus;
+  readonly onToggleAiPanel: () => void;
   readonly onToggleMute: () => void;
   readonly onOpenSettings: () => void;
   readonly onToggleFullscreen: () => void;
@@ -29,6 +35,10 @@ export function GameHeader({
   isMuted,
   isFullscreen,
   fullscreenSupported,
+  aiPanelOpen,
+  aiEnabled,
+  aiStatus,
+  onToggleAiPanel,
   onToggleMute,
   onOpenSettings,
   onToggleFullscreen,
@@ -59,6 +69,22 @@ export function GameHeader({
       </div>
 
       <div className="header-actions">
+        <button
+          type="button"
+          className="ai-header-btn"
+          data-active={aiEnabled ? 'true' : 'false'}
+          data-status={aiStatus}
+          onClick={onToggleAiPanel}
+          aria-pressed={aiPanelOpen}
+          aria-expanded={aiPanelOpen}
+          aria-label={aiPanelOpen ? 'Fechar painel de IA' : 'Abrir painel de IA'}
+          title={aiPanelOpen ? 'Fechar painel de IA' : 'Abrir painel de IA'}
+        >
+          <BotIcon size={15} />
+          <span className="ai-header-label">IA</span>
+          {aiEnabled && <span className="ai-header-dot" aria-hidden="true" />}
+        </button>
+
         <button
           type="button"
           className="icon-btn header-desktop-only"
