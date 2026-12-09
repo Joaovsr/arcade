@@ -1,0 +1,126 @@
+:root,
+[data-theme='obsidian'] {
+  color-scheme: dark;
+  accent-color: var(--accent-primary);
+
+  --bg-app: #090B11;
+  --bg-board: #0E111A;
+  --bg-panel: #151924;
+  --bg-panel-elevated: #1B2030;
+  --bg-interactive: #1D2231;
+  --bg-interactive-hover: #252B3D;
+  --bg-interactive-active: #2D3449;
+
+  --border-subtle: #272D3A;
+  --border-board: #333B4D;
+  --border-strong: #3E485E;
+
+  --accent-primary: #A78BFA;
+  --accent-primary-hover: #B89FFD;
+  --accent-primary-fg: #090B11;
+  --accent-primary-soft: rgba(167, 139, 250, 0.14);
+  --accent-primary-ring: rgba(167, 139, 250, 0.42);
+
+  --accent-secondary: #22D3EE;
+  --accent-secondary-soft: rgba(34, 211, 238, 0.14);
+
+  --text-primary: #F8FAFC;
+  --text-secondary: #8B91A3;
+  --text-muted: #61687B;
+
+  --grid-line: rgba(139, 145, 163, 0.08);
+  --danger: #F87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --danger-border: rgba(248, 113, 113, 0.36);
+
+  --overlay-scrim: rgba(9, 11, 17, 0.8);
+  --backdrop-scrim: rgba(5, 7, 12, 0.72);
+
+  --shadow-board: 0 22px 54px -18px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-board);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-dialog: 0 28px 68px -14px rgba(0, 0, 0, 0.78);
+
+  --font-display: 'Space Grotesk', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+
+  --header-height: 52px;
+  --footer-height: 34px;
+}
+
+[data-theme='carbon'] {
+  color-scheme: dark;
+
+  --bg-app: #07090D;
+  --bg-board: #0B0E14;
+  --bg-panel: #12161F;
+  --bg-panel-elevated: #171C28;
+  --bg-interactive: #191F2C;
+  --bg-interactive-hover: #212939;
+  --bg-interactive-active: #2A3347;
+
+  --border-subtle: #222936;
+  --border-board: #2C3546;
+  --border-strong: #394459;
+
+  --accent-primary: #22D3EE;
+  --accent-primary-hover: #38DDF5;
+  --accent-primary-fg: #07090D;
+  --accent-primary-soft: rgba(34, 211, 238, 0.14);
+  --accent-primary-ring: rgba(34, 211, 238, 0.42);
+
+  --accent-secondary: #A78BFA;
+  --accent-secondary-soft: rgba(167, 139, 250, 0.14);
+
+  --text-primary: #F8FAFC;
+  --text-secondary: #8790A3;
+  --text-muted: #5C6578;
+
+  --grid-line: rgba(135, 144, 163, 0.08);
+  --overlay-scrim: rgba(7, 9, 13, 0.82);
+  --backdrop-scrim: rgba(4, 6, 10, 0.76);
+}
+
+[data-theme='slate-light'] {
+  color-scheme: light;
+
+  --bg-app: #F5F7FB;
+  --bg-board: #FFFFFF;
+  --bg-panel: #EBEEF5;
+  --bg-panel-elevated: #FFFFFF;
+  --bg-interactive: #E2E7F0;
+  --bg-interactive-hover: #D6DDE9;
+  --bg-interactive-active: #C8D1E1;
+
+  --border-subtle: #D4DBE8;
+  --border-board: #BDC7D9;
+  --border-strong: #A6B3C9;
+
+  --accent-primary: #7C3AED;
+  --accent-primary-hover: #6D28D9;
+  --accent-primary-fg: #FFFFFF;
+  --accent-primary-soft: rgba(124, 58, 237, 0.12);
+  --accent-primary-ring: rgba(124, 58, 237, 0.34);
+
+  --accent-secondary: #0891B2;
+  --accent-secondary-soft: rgba(8, 145, 178, 0.12);
+
+  --text-primary: #0F172A;
+  --text-secondary: #52607A;
+  --text-muted: #76849E;
+
+  --grid-line: rgba(15, 23, 42, 0.065);
+  --danger: #DC2626;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+  --danger-border: rgba(220, 38, 38, 0.3);
+
+  --overlay-scrim: rgba(245, 247, 251, 0.86);
+  --backdrop-scrim: rgba(15, 23, 42, 0.44);
+
+  --shadow-board: 0 18px 42px -16px rgba(15, 23, 42, 0.16), 0 0 0 1px var(--border-board);
+  --shadow-panel: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-dialog: 0 24px 60px -12px rgba(15, 23, 42, 0.24);
+}

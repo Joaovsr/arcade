@@ -1,0 +1,160 @@
+import type { ReactNode } from 'react';
+import type { GameAction, HudSnapshot } from '../engine/types';
+import { formatKeyCode } from '../input/keyLabels';
+import type { KeyBindings } from '../storage/types';
+import { GameHeader } from './GameHeader';
+import { HoldPanel } from './HoldPanel';
+import { KeyboardHints } from './KeyboardHints';
+import { LevelProgress } from './LevelProgress';
+import { NextPiecesPanel } from './NextPiecesPanel';
+import { ScorePanel } from './ScorePanel';
+import { TetrominoPreview } from './TetrominoPreview';
+import { TouchControls } from './TouchControls';
+
+interface GameLayoutProps {
+  readonly hud: HudSnapshot;
+  readonly bindings: KeyBindings;
+  readonly isMuted: boolean;
+  readonly isFullscreen: boolean;
+  readonly fullscreenSupported: boolean;
+  readonly board: ReactNode;
+  readonly onToggleMute: () => void;
+  readonly onOpenSettings: () => void;
+  readonly onToggleFullscreen: () => void;
+  readonly onTogglePause: () => void;
+  readonly onTouchPress: (action: GameAction) => void;
+  readonly onTouchRelease: (action: GameAction) => void;
+  readonly onUserInteract: () => void;
+}
+
+const numberFormatter = new Intl.NumberFormat('pt-BR');
+
+export function GameLayout({
+  hud,
+  bindings,
+  isMuted,
+  isFullscreen,
+  fullscreenSupported,
+  board,
+  onToggleMute,
+  onOpenSettings,
+  onToggleFullscreen,
+  onTogglePause,
+  onTouchPress,
+  onTouchRelease,
+  onUserInteract,
+}: GameLayoutProps) {
+  const { stats, hold, holdLocked, nextQueue, callout, phase } = hud;
+
+  return (
+    <div className="app-shell">
+      <GameHeader
+        phase={phase}
+        stats={stats}
+        isMuted={isMuted}
+        isFullscreen={isFullscreen}
+        fullscreenSupported={fullscreenSupported}
+        onToggleMute={onToggleMute}
+        onOpenSettings={onOpenSettings}
+        onToggleFullscreen={onToggleFullscreen}
+        onTogglePause={onTogglePause}
+      />
+
+      <div className="mobile-hud-strip" aria-label="Resumo da partida">
+        <div className="mobile-hud-stats">
+          <div className="mobile-hud-metric">
+            <span className="mobile-hud-label">Pts</span>
+            <span className="mobile-hud-value">{numberFormatter.format(stats.score)}</span>
+          </div>
+          <div className="mobile-hud-metric">
+            <span className="mobile-hud-label">Nv</span>
+            <span className="mobile-hud-value">{stats.level}</span>
+          </div>
+          <div className="mobile-hud-metric">
+            <span className="mobile-hud-label">Lin</span>
+            <span className="mobile-hud-value">{stats.lines}</span>
+          </div>
+        </div>
+
+        <div className="mobile-hud-previews">
+          <div className="mobile-preview-box">
+            <span className="mobile-preview-title">Hold</span>
+            <TetrominoPreview
+              kind={hold}
+              cellSize={9}
+              width={40}
+              height={24}
+              dimmed={holdLocked}
+            />
+          </div>
+
+          <div className="mobile-preview-box">
+            <span className="mobile-preview-title">Next</span>
+            <div className="mobile-next-row">
+              {nextQueue.map((kind, index) => (
+                <TetrominoPreview
+                  key={`${index}-${kind}`}
+                  kind={kind}
+                  cellSize={index === 0 ? 9 : 8}
+                  width={index === 0 ? 38 : 32}
+                  height={24}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <main className="stage-main">
+        <aside className="stage-col stage-col-left" aria-label="Reserva e progresso">
+          <HoldPanel
+            piece={hold}
+            locked={holdLocked}
+            keyLabel={formatKeyCode(bindings.hold)}
+          />
+          <div className="landscape-hide">
+            <LevelProgress stats={stats} />
+          </div>
+          <div className="landscape-controls">
+            <TouchControls
+              variant="landscape-left"
+              onPress={onTouchPress}
+              onRelease={onTouchRelease}
+              onInteract={onUserInteract}
+            />
+          </div>
+        </aside>
+
+        <section className="stage-col stage-col-center" aria-label="Área do jogo">
+          {board}
+        </section>
+
+        <aside className="stage-col stage-col-right" aria-label="Pontuação e próximas peças">
+          <div className="landscape-hide">
+            <ScorePanel stats={stats} callout={callout} />
+          </div>
+          <NextPiecesPanel queue={nextQueue} />
+          <div className="landscape-controls">
+            <TouchControls
+              variant="landscape-right"
+              onPress={onTouchPress}
+              onRelease={onTouchRelease}
+              onInteract={onUserInteract}
+            />
+          </div>
+        </aside>
+      </main>
+
+      <KeyboardHints bindings={bindings} />
+
+      <div className="mobile-touch-tray">
+        <TouchControls
+          variant="portrait"
+          onPress={onTouchPress}
+          onRelease={onTouchRelease}
+          onInteract={onUserInteract}
+        />
+      </div>
+    </div>
+  );
+}
