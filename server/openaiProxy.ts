@@ -4,6 +4,8 @@ import type { DecisionCreateParams } from 'openai/resources/decisions';
 import { loadEnv, type Connect, type Plugin } from 'vite';
 import {
   DECISIONS_MODEL,
+  DEFAULT_LM_STUDIO_MODEL,
+  DEFAULT_LM_STUDIO_URL,
   type AiDecideRequest,
   type AiDecisionMetrics,
   type AiGoal,
@@ -56,6 +58,8 @@ class PayloadTooLargeError extends Error {
 interface EnvConfig {
   readonly apiKey: string;
   readonly defaultModel: string;
+  readonly lmStudioUrl: string;
+  readonly lmStudioModel: string;
 }
 
 interface ParsedUsage {
@@ -183,6 +187,7 @@ function parseDecideRequest(raw: unknown, defaultModel: string): AiDecideRequest
 
   return {
     model: modelValue,
+    baseUrl: typeof raw.baseUrl === 'string' && raw.baseUrl.trim().length > 0 ? raw.baseUrl.trim() : undefined,
     reasoningEffort,
     turn: raw.turn,
     piece: raw.piece,
@@ -237,10 +242,66 @@ function loadServerEnv(mode: string): EnvConfig {
   const env = loadEnv(mode, process.cwd(), '');
   const apiKey = (env.OPENAI_API_KEY ?? process.env.OPENAI_API_KEY ?? '').trim();
   const rawModel = (env.OPENAI_MODEL ?? process.env.OPENAI_MODEL ?? '').trim();
+  const rawLmUrl = (env.LM_STUDIO_URL ?? process.env.LM_STUDIO_URL ?? '').trim();
+  const rawLmModel = (env.LM_STUDIO_MODEL ?? process.env.LM_STUDIO_MODEL ?? '').trim();
   return {
     apiKey,
     defaultModel: rawModel.length > 0 ? rawModel : DEFAULT_OPENAI_MODEL,
+    lmStudioUrl: rawLmUrl.length > 0 ? rawLmUrl : DEFAULT_LM_STUDIO_URL,
+    lmStudioModel: rawLmModel.length > 0 ? rawLmModel : DEFAULT_LM_STUDIO_MODEL,
   };
+}
+
+function isAllowedLocalHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  if (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === '[::1]'
+  ) {
+    return true;
+  }
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized)) {
+    return true;
+  }
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(normalized)) {
+    return true;
+  }
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeLmStudioBaseUrl(rawUrl: string | undefined, fallback: string): string | null {
+  const candidate = (rawUrl ?? fallback).trim();
+  if (candidate.length === 0) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null;
+  }
+  if (!isAllowedLocalHost(parsed.hostname)) {
+    return null;
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '').replace(/\/v1$/i, '');
+  return `${parsed.origin}${cleanPath}`;
+}
+
+function pickPreferredLmStudioModel(models: readonly string[], fallback: string): string {
+  const jebadiah = models.find((id) => /jebadiah/i.test(id));
+  if (jebadiah !== undefined) {
+    return jebadiah;
+  }
+  const first = models[0];
+  return first !== undefined ? first : fallback;
 }
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
@@ -937,6 +998,404 @@ async function handleDecisionsApiRequest(
   }
 }
 
+async function handleLmStudioModelsRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  mode: string,
+): Promise<void> {
+  const envConfig = loadServerEnv(mode);
+  const urlObj = new URL(req.url ?? '', 'http://localhost');
+  const queryBaseUrl = urlObj.searchParams.get('baseUrl') ?? undefined;
+  const baseUrl = normalizeLmStudioBaseUrl(queryBaseUrl, envConfig.lmStudioUrl);
+  if (baseUrl === null) {
+    sendJson(res, 400, {
+      error: 'URL do LM Studio inválida. Use um endereço local (ex.: http://127.0.0.1:1234).',
+    });
+    return;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(`${baseUrl}/v1/models`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      sendJson(res, 200, {
+        online: false,
+        baseUrl,
+        models: [],
+        preferredModel: envConfig.lmStudioModel,
+      });
+      return;
+    }
+    const raw: unknown = await response.json();
+    const models: string[] = [];
+    if (isRecord(raw) && Array.isArray(raw.data)) {
+      for (const item of raw.data) {
+        if (isRecord(item) && typeof item.id === 'string' && item.id.trim().length > 0) {
+          models.push(item.id.trim());
+        }
+      }
+    }
+    sendJson(res, 200, {
+      online: true,
+      baseUrl,
+      models,
+      preferredModel: pickPreferredLmStudioModel(models, envConfig.lmStudioModel),
+    });
+  } catch {
+    sendJson(res, 200, {
+      online: false,
+      baseUrl,
+      models: [],
+      preferredModel: envConfig.lmStudioModel,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function handleLmStudioDecideRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  mode: string,
+): Promise<void> {
+  const envConfig = loadServerEnv(mode);
+
+  let rawBody: string;
+  try {
+    rawBody = await readRequestBody(req, MAX_BODY_BYTES);
+  } catch (error: unknown) {
+    if (error instanceof PayloadTooLargeError) {
+      sendJson(res, 413, { error: error.message });
+      return;
+    }
+    sendJson(res, 400, { error: 'Falha ao ler corpo da requisição' });
+    return;
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawBody);
+  } catch {
+    sendJson(res, 400, { error: 'JSON inválido na requisição' });
+    return;
+  }
+
+  const body = parseDecideRequest(parsedJson, envConfig.lmStudioModel);
+  if (body === null) {
+    sendJson(res, 400, { error: 'Parâmetros inválidos para /api/ai/lmstudio/decide' });
+    return;
+  }
+
+  const baseUrl = normalizeLmStudioBaseUrl(body.baseUrl, envConfig.lmStudioUrl);
+  if (baseUrl === null) {
+    sendJson(res, 400, {
+      error: 'URL do LM Studio inválida. Use um endereço local (ex.: http://127.0.0.1:1234).',
+    });
+    return;
+  }
+
+  const upstreamController = new AbortController();
+  const abortUpstream = (): void => {
+    if (!upstreamController.signal.aborted) {
+      upstreamController.abort();
+    }
+  };
+  req.on('close', () => {
+    if (!req.complete) {
+      abortUpstream();
+    }
+  });
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      abortUpstream();
+    }
+  });
+
+  const lmInstructions = [
+    'Você é um jogador especialista de Tetris em tempo real.',
+    'Escolha o moveId mais forte da lista (prefira maior h, holesΔ <= 0, clear alto e maxH baixo).',
+    'Responda APENAS JSON válido: {"moveId": <int>, "goal": "clear"|"stack"|"setup_tetris"|"survive", "reason": "<até 10 palavras em português>"}.',
+  ].join(' ');
+
+  const lmEffort =
+    body.reasoningEffort === 'minimal'
+      ? 'none'
+      : body.reasoningEffort === 'low'
+        ? 'low'
+        : 'medium';
+  const lmMaxTokens =
+    body.reasoningEffort === 'minimal'
+      ? 110
+      : body.reasoningEffort === 'low'
+        ? 1024
+        : 1600;
+  const topCandidates = body.candidates.slice(0, 8);
+  const nonEmptyRows = body.boardAscii
+    .split('\n')
+    .filter((row) => row.includes('#'));
+  const compactBoard = nonEmptyRows.length > 0 ? nonEmptyRows.join('\n') : '(vazio)';
+  const lmUserPrompt = [
+    `Turno ${body.turn} | Peça: ${body.piece} | Hold: ${body.hold ?? 'vazio'} | Próx: ${body.nextQueue.join(',')}`,
+    `Linhas ocupadas:\n${compactBoard}`,
+    'Opções (escolha o melhor moveId):',
+    ...topCandidates.map((move) => {
+      const actionLabel = move.useHold ? `HOLD->${move.piece}` : move.piece;
+      const holesDelta = move.holesDelta > 0 ? `+${move.holesDelta}` : `${move.holesDelta}`;
+      return `${move.id}: ${actionLabel} col=${getDisplayCol(move)} rot=${move.rotation} clear=${move.linesCleared} holesΔ=${holesDelta} maxH=${move.maxHeight} h=${move.heuristicScore.toFixed(1)}`;
+    }),
+  ].join('\n');
+
+  const buildPayload = (withSchema: boolean, withEffort: boolean): Record<string, unknown> => {
+    const base: Record<string, unknown> = {
+      model: body.model,
+      messages: [
+        { role: 'system', content: lmInstructions },
+        { role: 'user', content: lmUserPrompt },
+      ],
+      temperature: 0.1,
+      max_tokens: lmMaxTokens,
+      stream: true,
+    };
+    if (withEffort) {
+      base.reasoning_effort = lmEffort;
+    }
+    if (withSchema) {
+      base.response_format = {
+        type: 'json_schema',
+        json_schema: {
+          name: 'tetris_decision',
+          strict: true,
+          schema: DECISION_RESPONSE_SCHEMA,
+        },
+      };
+    }
+    return base;
+  };
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(buildPayload(true, true)),
+      signal: upstreamController.signal,
+    });
+    if (upstream.status === 400 && !upstreamController.signal.aborted) {
+      upstream = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify(buildPayload(false, false)),
+        signal: upstreamController.signal,
+      });
+    }
+  } catch (error: unknown) {
+    if (upstreamController.signal.aborted) {
+      return;
+    }
+    const detail = error instanceof Error ? sanitizeErrorMessage(error.message) : '';
+    sendJson(res, 503, {
+      error: `LM Studio indisponível em ${baseUrl}. Ative o Local Server na porta 1234.${detail.length > 0 ? ` (${detail})` : ''}`,
+    });
+    return;
+  }
+
+  if (!upstream.ok) {
+    let errorMessage = `Erro HTTP ${upstream.status} no LM Studio`;
+    try {
+      const errText = await upstream.text();
+      const parsedErr: unknown = JSON.parse(errText);
+      if (isRecord(parsedErr) && isRecord(parsedErr.error) && typeof parsedErr.error.message === 'string') {
+        errorMessage = sanitizeErrorMessage(parsedErr.error.message);
+      } else if (errText.trim().length > 0) {
+        errorMessage = sanitizeErrorMessage(errText.trim().slice(0, 240));
+      }
+    } catch {
+      errorMessage = `Erro HTTP ${upstream.status} no LM Studio`;
+    }
+    sendJson(res, upstream.status, { error: errorMessage });
+    return;
+  }
+
+  if (upstream.body === null) {
+    sendJson(res, 502, { error: 'Stream vazio retornado pelo LM Studio' });
+    return;
+  }
+
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let accumulatedContent = '';
+  let insideThinkTag = false;
+  let pendingTagBuffer = '';
+  let usage: ParsedUsage | null = null;
+  let emittedTerminal = false;
+
+  const emitContentChunk = (chunk: string): void => {
+    pendingTagBuffer += chunk;
+    while (pendingTagBuffer.length > 0) {
+      if (insideThinkTag) {
+        const closeIdx = pendingTagBuffer.indexOf('</think>');
+        if (closeIdx !== -1) {
+          const thought = pendingTagBuffer.slice(0, closeIdx);
+          if (thought.length > 0) {
+            writeSseEvent(res, 'reasoning', { delta: thought });
+          }
+          pendingTagBuffer = pendingTagBuffer.slice(closeIdx + 8);
+          insideThinkTag = false;
+          continue;
+        }
+        const safeCut = Math.max(0, pendingTagBuffer.length - 8);
+        if (safeCut > 0) {
+          writeSseEvent(res, 'reasoning', { delta: pendingTagBuffer.slice(0, safeCut) });
+          pendingTagBuffer = pendingTagBuffer.slice(safeCut);
+        }
+        break;
+      }
+
+      const openIdx = pendingTagBuffer.indexOf('<think>');
+      if (openIdx !== -1) {
+        const before = pendingTagBuffer.slice(0, openIdx);
+        if (before.length > 0) {
+          accumulatedContent += before;
+          writeSseEvent(res, 'delta', { delta: before });
+        }
+        pendingTagBuffer = pendingTagBuffer.slice(openIdx + 7);
+        insideThinkTag = true;
+        continue;
+      }
+
+      const safeCut = Math.max(0, pendingTagBuffer.length - 7);
+      if (safeCut > 0) {
+        const clean = pendingTagBuffer.slice(0, safeCut);
+        accumulatedContent += clean;
+        writeSseEvent(res, 'delta', { delta: clean });
+        pendingTagBuffer = pendingTagBuffer.slice(safeCut);
+      }
+      break;
+    }
+  };
+
+  const flushTagBuffer = (): void => {
+    if (pendingTagBuffer.length === 0) {
+      return;
+    }
+    if (insideThinkTag) {
+      writeSseEvent(res, 'reasoning', { delta: pendingTagBuffer });
+    } else {
+      accumulatedContent += pendingTagBuffer;
+      writeSseEvent(res, 'delta', { delta: pendingTagBuffer });
+    }
+    pendingTagBuffer = '';
+  };
+
+  const processLine = (line: string): void => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) {
+      return;
+    }
+    const payloadStr = trimmed.slice(5).trim();
+    if (payloadStr.length === 0 || payloadStr === '[DONE]') {
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(payloadStr);
+    } catch {
+      return;
+    }
+    if (!isRecord(parsed)) {
+      return;
+    }
+    if (isRecord(parsed.usage)) {
+      const promptTokens = isFiniteNumber(parsed.usage.prompt_tokens)
+        ? Math.max(0, Math.round(parsed.usage.prompt_tokens))
+        : 0;
+      const completionTokens = isFiniteNumber(parsed.usage.completion_tokens)
+        ? Math.max(0, Math.round(parsed.usage.completion_tokens))
+        : 0;
+      usage = { input: promptTokens, output: completionTokens };
+    }
+    if (!Array.isArray(parsed.choices)) {
+      return;
+    }
+    const firstChoice = parsed.choices[0];
+    if (!isRecord(firstChoice) || !isRecord(firstChoice.delta)) {
+      return;
+    }
+    const reasoningDelta = firstChoice.delta.reasoning_content;
+    if (typeof reasoningDelta === 'string' && reasoningDelta.length > 0) {
+      writeSseEvent(res, 'reasoning', { delta: reasoningDelta });
+    }
+    const contentDelta = firstChoice.delta.content;
+    if (typeof contentDelta === 'string' && contentDelta.length > 0) {
+      emitContentChunk(contentDelta);
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      let nl = buffer.indexOf('\n');
+      while (nl !== -1) {
+        processLine(buffer.slice(0, nl));
+        buffer = buffer.slice(nl + 1);
+        nl = buffer.indexOf('\n');
+      }
+    }
+    buffer += decoder.decode().replace(/\r\n/g, '\n');
+    if (buffer.trim().length > 0) {
+      processLine(buffer);
+    }
+    flushTagBuffer();
+
+    if (!emittedTerminal && !upstreamController.signal.aborted) {
+      if (usage !== null) {
+        writeSseEvent(res, 'usage', usage);
+      }
+      emittedTerminal = true;
+      if (accumulatedContent.trim().length > 0) {
+        writeSseEvent(res, 'done', { text: accumulatedContent, usage });
+      } else {
+        writeSseEvent(res, 'error', { message: 'LM Studio encerrou sem retornar decisão JSON' });
+      }
+    }
+  } catch (error: unknown) {
+    if (!upstreamController.signal.aborted && !emittedTerminal) {
+      const message =
+        error instanceof Error
+          ? sanitizeErrorMessage(error.message)
+          : 'Erro durante leitura do stream do LM Studio';
+      writeSseEvent(res, 'error', { message });
+    }
+  } finally {
+    reader.releaseLock();
+    if (!res.writableEnded) {
+      res.end();
+    }
+  }
+}
+
 function attachOpenAiMiddleware(middlewares: Connect.Server, mode: string): void {
   middlewares.use((req, res, next) => {
     const rawUrl = req.url ?? '';
@@ -952,7 +1411,27 @@ function attachOpenAiMiddleware(middlewares: Connect.Server, mode: string): void
         configured: envConfig.apiKey.length > 0,
         defaultModel: envConfig.defaultModel,
         decisionsModel: DECISIONS_MODEL,
+        lmStudioUrl: envConfig.lmStudioUrl,
+        lmStudioModel: envConfig.lmStudioModel,
       });
+      return;
+    }
+
+    if (pathname === '/api/ai/lmstudio/models') {
+      if (req.method !== 'GET') {
+        sendJson(res, 405, { error: 'Método não permitido' });
+        return;
+      }
+      void handleLmStudioModelsRequest(req, res, mode);
+      return;
+    }
+
+    if (pathname === '/api/ai/lmstudio/decide') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'Método não permitido' });
+        return;
+      }
+      void handleLmStudioDecideRequest(req, res, mode);
       return;
     }
 

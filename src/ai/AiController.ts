@@ -242,6 +242,9 @@ export class AiController {
   private status: AiRuntimeStatus = 'idle';
   private serverConfigured = false;
   private serverDefaultModel: string = DEFAULT_AI_CONFIG.model;
+  private lmStudioOnline = false;
+  private lmStudioModels: readonly string[] = [];
+  private lmStudioModelExplicitlySet = false;
   private activeTarget: ActivePiece | null = null;
   private logs: AiLogEntry[] = [];
   private totalTokens: AiTokenUsage = { input: 0, output: 0 };
@@ -307,11 +310,17 @@ export class AiController {
     if (patch.model !== undefined) {
       this.modelExplicitlySet = true;
     }
+    if (patch.lmStudioModel !== undefined) {
+      this.lmStudioModelExplicitlySet = true;
+    }
 
     const wasEnabled = this.config.enabled;
     const providerChanged =
       patch.provider !== undefined && patch.provider !== this.config.provider;
-    const modelChanged = patch.model !== undefined && patch.model !== this.config.model;
+    const modelChanged =
+      (patch.model !== undefined && patch.model !== this.config.model) ||
+      (patch.lmStudioModel !== undefined && patch.lmStudioModel !== this.config.lmStudioModel) ||
+      (patch.lmStudioUrl !== undefined && patch.lmStudioUrl !== this.config.lmStudioUrl);
     const nextStepInterval =
       patch.stepIntervalMs !== undefined
         ? clampStepInterval(patch.stepIntervalMs)
@@ -328,6 +337,8 @@ export class AiController {
       (patch.enabled === true ||
         patch.provider !== undefined ||
         patch.model !== undefined ||
+        patch.lmStudioModel !== undefined ||
+        patch.lmStudioUrl !== undefined ||
         patch.reasoningEffort !== undefined);
 
     if (configClearedError) {
@@ -428,17 +439,83 @@ export class AiController {
       this.serverConfigured = configured;
       this.serverDefaultModel = defaultModel;
 
-      if (!this.modelExplicitlySet) {
-        this.config = {
-          ...this.config,
-          model: defaultModel,
-        };
-      }
+      const serverLmUrl =
+        typeof data.lmStudioUrl === 'string' && data.lmStudioUrl.trim().length > 0
+          ? data.lmStudioUrl.trim()
+          : this.config.lmStudioUrl;
+      const serverLmModel =
+        typeof data.lmStudioModel === 'string' && data.lmStudioModel.trim().length > 0
+          ? data.lmStudioModel.trim()
+          : this.config.lmStudioModel;
+
+      this.config = {
+        ...this.config,
+        model: this.modelExplicitlySet ? this.config.model : defaultModel,
+        lmStudioUrl: serverLmUrl,
+        lmStudioModel: this.lmStudioModelExplicitlySet ? this.config.lmStudioModel : serverLmModel,
+      };
 
       this.emitSnapshot(true);
     } catch {
       if (!this.disposed) {
         this.serverConfigured = false;
+        this.emitSnapshot(true);
+      }
+    }
+  }
+
+  async refreshLmStudioModels(baseUrlOverride?: string): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    const targetUrl = (baseUrlOverride ?? this.config.lmStudioUrl).trim();
+    const query = targetUrl.length > 0 ? `?baseUrl=${encodeURIComponent(targetUrl)}` : '';
+    try {
+      const response = await fetch(`/api/ai/lmstudio/models${query}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok || this.disposed) {
+        this.lmStudioOnline = false;
+        this.lmStudioModels = [];
+        this.emitSnapshot(true);
+        return;
+      }
+      const data: unknown = await response.json();
+      if (!isRecord(data) || this.disposed) {
+        return;
+      }
+      const online = data.online === true;
+      const models: string[] = [];
+      if (Array.isArray(data.models)) {
+        for (const item of data.models) {
+          if (typeof item === 'string' && item.trim().length > 0) {
+            models.push(item.trim());
+          }
+        }
+      }
+      this.lmStudioOnline = online;
+      this.lmStudioModels = models;
+
+      const preferred =
+        typeof data.preferredModel === 'string' && data.preferredModel.trim().length > 0
+          ? data.preferredModel.trim()
+          : null;
+      if (
+        online &&
+        preferred !== null &&
+        (!this.lmStudioModelExplicitlySet || !models.includes(this.config.lmStudioModel))
+      ) {
+        this.config = {
+          ...this.config,
+          lmStudioModel: preferred,
+        };
+      }
+      this.emitSnapshot(true);
+    } catch {
+      if (!this.disposed) {
+        this.lmStudioOnline = false;
+        this.lmStudioModels = [];
         this.emitSnapshot(true);
       }
     }
@@ -487,7 +564,15 @@ export class AiController {
 
     const shouldRun = (this.config.enabled || this.singleMoveMode) && this.status !== 'error';
 
-    if (shouldRun && this.activeTurn === null && this.executedPieceId !== currentPieceId) {
+    const waitForSingleSlotLm =
+      this.config.provider === 'lmstudio' && this.finishingControllers.size > 0;
+
+    if (
+      shouldRun &&
+      !waitForSingleSlotLm &&
+      this.activeTurn === null &&
+      this.executedPieceId !== currentPieceId
+    ) {
       if (this.singleMoveMode && this.singleMovePieceId === null) {
         this.singleMovePieceId = currentPieceId;
       }
@@ -641,9 +726,11 @@ export class AiController {
     const modelLabel =
       provider === 'decisions'
         ? DECISIONS_MODEL
-        : provider === 'local'
-          ? 'heuristic-v1'
-          : this.config.model;
+        : provider === 'lmstudio'
+          ? this.config.lmStudioModel
+          : provider === 'local'
+            ? 'heuristic-v1'
+            : this.config.model;
 
     const entry: AiLogEntry = {
       id: logId,
@@ -713,7 +800,13 @@ export class AiController {
     }
 
     const requestBody: AiDecideRequest = {
-      model: provider === 'decisions' ? DECISIONS_MODEL : this.config.model,
+      model:
+        provider === 'decisions'
+          ? DECISIONS_MODEL
+          : provider === 'lmstudio'
+            ? this.config.lmStudioModel
+            : this.config.model,
+      baseUrl: provider === 'lmstudio' ? this.config.lmStudioUrl : undefined,
       reasoningEffort: this.config.reasoningEffort,
       turn: turn.turnNumber,
       piece: context.active.kind,
@@ -732,7 +825,12 @@ export class AiController {
       return;
     }
 
-    void this.runOpenAiStream(turn, requestBody);
+    if (provider === 'lmstudio') {
+      void this.runOpenAiStream(turn, requestBody, '/api/ai/lmstudio/decide');
+      return;
+    }
+
+    void this.runOpenAiStream(turn, requestBody, '/api/ai/decide');
   }
 
   private async runOpenAiDecisions(turn: ActiveTurn, payload: AiDecideRequest): Promise<void> {
@@ -856,9 +954,13 @@ export class AiController {
     this.emitSnapshot(true);
   }
 
-  private async runOpenAiStream(turn: ActiveTurn, payload: AiDecideRequest): Promise<void> {
+  private async runOpenAiStream(
+    turn: ActiveTurn,
+    payload: AiDecideRequest,
+    endpoint: string,
+  ): Promise<void> {
     try {
-      const response = await fetch('/api/ai/decide', {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1452,6 +1554,8 @@ export class AiController {
       status: this.status,
       serverConfigured: this.serverConfigured,
       serverDefaultModel: this.serverDefaultModel,
+      lmStudioOnline: this.lmStudioOnline,
+      lmStudioModels: this.lmStudioModels,
       activeTarget: this.activeTarget,
       logs: this.logs,
       totalTokens: this.totalTokens,

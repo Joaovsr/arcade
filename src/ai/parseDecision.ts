@@ -19,21 +19,21 @@ function normalizeGoal(value: unknown): AiGoal {
 }
 
 function parseJsonString(input: string): unknown {
-  const trimmed = input.trim();
-  if (trimmed.length === 0) {
+  const withoutThink = input.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (withoutThink.length === 0) {
     return null;
   }
 
   try {
-    return JSON.parse(trimmed);
+    return JSON.parse(withoutThink);
   } catch {
-    const start = trimmed.indexOf('{');
-    const end = trimmed.lastIndexOf('}');
+    const start = withoutThink.indexOf('{');
+    const end = withoutThink.lastIndexOf('}');
     if (start === -1 || end === -1 || end <= start) {
       return null;
     }
     try {
-      return JSON.parse(trimmed.slice(start, end + 1));
+      return JSON.parse(withoutThink.slice(start, end + 1));
     } catch {
       return null;
     }

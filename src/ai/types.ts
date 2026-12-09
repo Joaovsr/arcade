@@ -1,10 +1,12 @@
 import type { ActivePiece, BoardGrid, GameAction, PieceKind, Rotation } from '../engine/types';
 
-export type AiProvider = 'decisions' | 'responses' | 'local';
+export type AiProvider = 'decisions' | 'responses' | 'lmstudio' | 'local';
 export type AiGoal = 'clear' | 'stack' | 'setup_tetris' | 'survive';
 export type AiReasoningEffort = 'minimal' | 'low' | 'medium';
 
 export const DECISIONS_MODEL = 'gpt-6-luna';
+export const DEFAULT_LM_STUDIO_URL = 'http://127.0.0.1:1234';
+export const DEFAULT_LM_STUDIO_MODEL = 'jebadiah-4b-v2';
 
 export const OPENAI_MODEL_PRESETS = [
   'gpt-6.1-terra',
@@ -80,6 +82,8 @@ export interface AiConfig {
   readonly enabled: boolean;
   readonly provider: AiProvider;
   readonly model: string;
+  readonly lmStudioUrl: string;
+  readonly lmStudioModel: string;
   readonly reasoningEffort: AiReasoningEffort;
   readonly realTimeGravity: boolean;
   readonly stepIntervalMs: number;
@@ -90,6 +94,8 @@ export interface AiSnapshot {
   readonly status: AiRuntimeStatus;
   readonly serverConfigured: boolean;
   readonly serverDefaultModel: string;
+  readonly lmStudioOnline: boolean;
+  readonly lmStudioModels: readonly string[];
   readonly activeTarget: ActivePiece | null;
   readonly logs: readonly AiLogEntry[];
   readonly totalTokens: AiTokenUsage;
@@ -100,6 +106,7 @@ export interface AiSnapshot {
 
 export interface AiDecideRequest {
   readonly model: string;
+  readonly baseUrl?: string;
   readonly reasoningEffort: AiReasoningEffort;
   readonly turn: number;
   readonly piece: PieceKind;
@@ -129,6 +136,8 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   enabled: false,
   provider: 'decisions',
   model: 'gpt-6.1-terra',
+  lmStudioUrl: DEFAULT_LM_STUDIO_URL,
+  lmStudioModel: DEFAULT_LM_STUDIO_MODEL,
   reasoningEffort: 'minimal',
   realTimeGravity: true,
   stepIntervalMs: 55,

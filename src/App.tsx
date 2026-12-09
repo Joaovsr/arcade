@@ -430,6 +430,13 @@ export function App() {
     [aiController, ensurePlayingForAi, unlockAudio],
   );
 
+  const handleRefreshLmStudio = useCallback(
+    (baseUrl?: string) => {
+      void aiController.refreshLmStudioModels(baseUrl);
+    },
+    [aiController],
+  );
+
   return (
     <>
       <GameLayout
@@ -475,6 +482,7 @@ export function App() {
             onTriggerSingleMove={handleTriggerSingleMove}
             onClearLogs={handleClearAiLogs}
             onChangeConfig={handleChangeAiConfig}
+            onRefreshLmStudio={handleRefreshLmStudio}
             onClose={handleCloseAiPanel}
           />
         }

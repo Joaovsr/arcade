@@ -440,6 +440,16 @@ describe('parseDecision', () => {
     });
   });
 
+  it('strips think blocks and markdown fences from local 4B model outputs', () => {
+    const raw =
+      '<think>Evaluating {fake: 1} options...</think>\n```json\n{"moveId": 2, "goal": "clear", "reason": "Limpa linha mantendo base plana."}\n```';
+    expect(parseDecision(raw, candidates)).toEqual({
+      moveId: 2,
+      goal: 'clear',
+      reason: 'Limpa linha mantendo base plana.',
+    });
+  });
+
   it('rejects unknown moveId and malformed inputs', () => {
     expect(parseDecision({ moveId: 99, goal: 'clear', reason: 'nope' }, candidates)).toBeNull();
     expect(parseDecision({ moveId: 1.5, goal: 'clear', reason: 'float' }, candidates)).toBeNull();

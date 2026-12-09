@@ -30,6 +30,7 @@ export interface AiLogPanelProps {
   readonly onTriggerSingleMove: () => void;
   readonly onClearLogs: () => void;
   readonly onChangeConfig: (patch: Partial<AiConfig>) => void;
+  readonly onRefreshLmStudio: (baseUrl?: string) => void;
   readonly onClose: () => void;
 }
 
@@ -38,6 +39,7 @@ const CUSTOM_MODEL_VALUE = '__custom__';
 const PROVIDER_OPTIONS: readonly { readonly value: AiProvider; readonly label: string }[] = [
   { value: 'decisions', label: 'Decisions' },
   { value: 'responses', label: 'Responses' },
+  { value: 'lmstudio', label: 'LM Studio' },
   { value: 'local', label: 'Local' },
 ];
 
@@ -124,22 +126,46 @@ export function AiLogPanel({
   onTriggerSingleMove,
   onClearLogs,
   onChangeConfig,
+  onRefreshLmStudio,
   onClose,
 }: AiLogPanelProps) {
-  const { config, status, serverConfigured, logs, totalTokens, avgLatencyMs, completedMoves, staleTurns } =
-    snapshot;
+  const {
+    config,
+    status,
+    serverConfigured,
+    lmStudioOnline,
+    lmStudioModels,
+    logs,
+    totalTokens,
+    avgLatencyMs,
+    completedMoves,
+    staleTurns,
+  } = snapshot;
 
   const modelSelectId = useId();
   const modelInputId = useId();
+  const lmUrlId = useId();
+  const lmModelSelectId = useId();
+  const lmModelInputId = useId();
   const realTimeId = useId();
   const speedId = useId();
 
   const [modelDraft, setModelDraft] = useState(config.model);
-  const [now, setNow] = useState(() => Date.now());
+  const [lmUrlDraft, setLmUrlDraft] = useState(config.lmStudioUrl);
+  const [lmModelDraft, setLmModelDraft] = useState(config.lmStudioModel);
+  const [now, setNow] = useState(() => performance.now());
 
   useEffect(() => {
     setModelDraft(config.model);
   }, [config.model]);
+
+  useEffect(() => {
+    setLmUrlDraft(config.lmStudioUrl);
+  }, [config.lmStudioUrl]);
+
+  useEffect(() => {
+    setLmModelDraft(config.lmStudioModel);
+  }, [config.lmStudioModel]);
 
   const hasThinkingEntry = logs.some((entry) => entry.status === 'thinking');
 
@@ -147,9 +173,9 @@ export function AiLogPanel({
     if (!hasThinkingEntry) {
       return;
     }
-    setNow(Date.now());
+    setNow(performance.now());
     const intervalId = window.setInterval(() => {
-      setNow(Date.now());
+      setNow(performance.now());
     }, 50);
     return () => window.clearInterval(intervalId);
   }, [hasThinkingEntry]);
@@ -189,6 +215,39 @@ export function AiLogPanel({
       onChangeConfig({ model: trimmed });
     }
   };
+
+  const handleLmUrlBlur = () => {
+    const trimmed = lmUrlDraft.trim();
+    if (trimmed.length === 0) {
+      setLmUrlDraft(config.lmStudioUrl);
+      return;
+    }
+    if (trimmed !== config.lmStudioUrl) {
+      onChangeConfig({ lmStudioUrl: trimmed });
+    }
+    onRefreshLmStudio(trimmed);
+  };
+
+  const handleLmModelDraftChange = (value: string) => {
+    setLmModelDraft(value);
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      onChangeConfig({ lmStudioModel: trimmed });
+    }
+  };
+
+  const handleLmModelDraftBlur = () => {
+    const trimmed = lmModelDraft.trim();
+    if (trimmed.length === 0) {
+      setLmModelDraft(config.lmStudioModel);
+    } else if (trimmed !== config.lmStudioModel) {
+      onChangeConfig({ lmStudioModel: trimmed });
+    }
+  };
+
+  const lmSelectValue = lmStudioModels.includes(config.lmStudioModel)
+    ? config.lmStudioModel
+    : CUSTOM_MODEL_VALUE;
 
   return (
     <section className="ai-panel" aria-label="Painel do Agente IA">
@@ -250,7 +309,7 @@ export function AiLogPanel({
 
       <div className="ai-controls">
         <div
-          className="ai-segmented ai-segmented-3"
+          className="ai-segmented ai-segmented-4"
           role="group"
           aria-label="Provedor da IA"
         >
@@ -260,12 +319,128 @@ export function AiLogPanel({
               type="button"
               className="ai-segmented-btn"
               aria-pressed={config.provider === option.value}
-              onClick={() => onChangeConfig({ provider: option.value })}
+              onClick={() => {
+                onChangeConfig({ provider: option.value });
+                if (option.value === 'lmstudio') {
+                  onRefreshLmStudio();
+                }
+              }}
             >
               {option.label}
             </button>
           ))}
         </div>
+
+        {config.provider === 'lmstudio' && (
+          <div className="ai-openai-fields">
+            <div className="ai-lmstudio-status-bar">
+              <span className="ai-lmstudio-indicator" data-online={lmStudioOnline}>
+                <span className="ai-status-dot" aria-hidden="true" />
+                {lmStudioOnline
+                  ? `Online (${lmStudioModels.length} ${lmStudioModels.length === 1 ? 'modelo' : 'modelos'})`
+                  : 'LM Studio offline'}
+              </span>
+              <button
+                type="button"
+                className="ai-lmstudio-refresh"
+                onClick={() => onRefreshLmStudio(lmUrlDraft.trim() || config.lmStudioUrl)}
+              >
+                Atualizar
+              </button>
+            </div>
+
+            {!lmStudioOnline && (
+              <div className="ai-setup-banner" role="status">
+                <p className="ai-setup-text">
+                  Inicie o <code>Local Server</code> no LM Studio (porta <code>1234</code>) com{' '}
+                  <code>jebadiah 4b v2</code> carregado e clique em Atualizar.
+                </p>
+              </div>
+            )}
+
+            <div className="ai-model-row">
+              <label htmlFor={lmUrlId} className="ai-field-label">
+                Servidor LM Studio
+              </label>
+              <input
+                id={lmUrlId}
+                type="url"
+                className="ai-input"
+                value={lmUrlDraft}
+                onChange={(e) => setLmUrlDraft(e.target.value)}
+                onBlur={handleLmUrlBlur}
+                placeholder="http://127.0.0.1:1234"
+                spellCheck={false}
+                autoComplete="off"
+                aria-label="URL do servidor LM Studio"
+              />
+            </div>
+
+            <div className="ai-model-row">
+              <label htmlFor={lmModelInputId} className="ai-field-label">
+                Modelo local
+              </label>
+              <div className={lmStudioModels.length > 0 ? 'ai-model-inputs' : undefined}>
+                {lmStudioModels.length > 0 && (
+                  <select
+                    id={lmModelSelectId}
+                    className="ai-select"
+                    value={lmSelectValue}
+                    onChange={(e) => {
+                      if (e.target.value !== CUSTOM_MODEL_VALUE) {
+                        setLmModelDraft(e.target.value);
+                        onChangeConfig({ lmStudioModel: e.target.value });
+                      }
+                    }}
+                    aria-label="Modelos carregados no LM Studio"
+                  >
+                    {lmStudioModels.map((modelId) => (
+                      <option key={modelId} value={modelId}>
+                        {modelId}
+                      </option>
+                    ))}
+                    {lmSelectValue === CUSTOM_MODEL_VALUE && (
+                      <option value={CUSTOM_MODEL_VALUE}>Personalizado</option>
+                    )}
+                  </select>
+                )}
+                <input
+                  id={lmModelInputId}
+                  type="text"
+                  className="ai-input"
+                  value={lmModelDraft}
+                  onChange={(e) => handleLmModelDraftChange(e.target.value)}
+                  onBlur={handleLmModelDraftBlur}
+                  placeholder="jebadiah-4b-v2"
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-label="ID do modelo no LM Studio"
+                />
+              </div>
+            </div>
+
+            <div className="ai-effort-row">
+              <span className="ai-field-label">Raciocínio</span>
+              <div
+                className="ai-segmented ai-segmented-3"
+                role="group"
+                aria-label="Esforço de raciocínio LM Studio"
+              >
+                {EFFORT_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className="ai-segmented-btn"
+                    aria-pressed={config.reasoningEffort === option.value}
+                    onClick={() => onChangeConfig({ reasoningEffort: option.value })}
+                  >
+                    {option.value === 'minimal' ? 'Rápido' : option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {config.provider === 'decisions' && (
           <div className="ai-openai-fields">
