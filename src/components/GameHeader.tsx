@@ -1,5 +1,7 @@
 import type { AiRuntimeStatus } from '../ai/types';
-import type { GamePhase, GameStats } from '../engine/types';
+import type { GamePhase } from '../engine/types';
+import { GAME_REGISTRY, getGameMeta } from '../games/registry';
+import type { GameId } from '../platform/types';
 import {
   BotIcon,
   ExitFullscreenIcon,
@@ -11,9 +13,18 @@ import {
   VolumeMutedIcon,
 } from './Icons';
 
-interface GameHeaderProps {
+export interface GameHeaderStats {
+  readonly score: number;
+  readonly level: number;
+  readonly secondaryLabel: string;
+  readonly secondaryValue: number;
+}
+
+export interface GameHeaderProps {
+  readonly activeGame: GameId;
+  readonly onSelectGame: (id: GameId) => void;
   readonly phase: GamePhase;
-  readonly stats: GameStats;
+  readonly stats: GameHeaderStats;
   readonly isMuted: boolean;
   readonly isFullscreen: boolean;
   readonly fullscreenSupported: boolean;
@@ -30,6 +41,8 @@ interface GameHeaderProps {
 const numberFormatter = new Intl.NumberFormat('pt-BR');
 
 export function GameHeader({
+  activeGame,
+  onSelectGame,
   phase,
   stats,
   isMuted,
@@ -46,11 +59,29 @@ export function GameHeader({
 }: GameHeaderProps) {
   const canPause = phase.kind === 'playing' || phase.kind === 'paused';
   const isPaused = phase.kind === 'paused';
+  const activeMeta = getGameMeta(activeGame);
 
   return (
     <header className="game-header">
-      <div className="brand-mark" aria-label="Tetris">
-        TETRIS<span className="brand-dot">.</span>
+      <div className="header-brand-group">
+        <div className="brand-mark" aria-label={activeMeta.name}>
+          {activeMeta.wordmark}
+          <span className="brand-dot">.</span>
+        </div>
+
+        <div className="game-switcher" role="group" aria-label="Selecionar jogo">
+          {GAME_REGISTRY.map((game) => (
+            <button
+              key={game.id}
+              type="button"
+              className="game-switcher-btn"
+              aria-pressed={game.id === activeGame}
+              onClick={() => onSelectGame(game.id)}
+            >
+              {game.name}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="header-inline-stats" aria-label="Status da partida">
@@ -63,8 +94,10 @@ export function GameHeader({
           <span className="header-inline-value">{stats.level}</span>
         </div>
         <div className="header-inline-stat">
-          <span className="header-inline-label">Lin</span>
-          <span className="header-inline-value">{stats.lines}</span>
+          <span className="header-inline-label">{stats.secondaryLabel}</span>
+          <span className="header-inline-value">
+            {numberFormatter.format(stats.secondaryValue)}
+          </span>
         </div>
       </div>
 

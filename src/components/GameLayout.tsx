@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { AiRuntimeStatus } from '../ai/types';
 import type { GameAction, HudSnapshot } from '../engine/types';
 import { formatKeyCode } from '../input/keyLabels';
+import type { GameId } from '../platform/types';
 import type { KeyBindings } from '../storage/types';
 import { GameHeader } from './GameHeader';
 import { HoldPanel } from './HoldPanel';
@@ -13,6 +14,8 @@ import { TetrominoPreview } from './TetrominoPreview';
 import { TouchControls } from './TouchControls';
 
 interface GameLayoutProps {
+  readonly activeGame: GameId;
+  readonly onSelectGame: (id: GameId) => void;
   readonly hud: HudSnapshot;
   readonly bindings: KeyBindings;
   readonly isMuted: boolean;
@@ -37,6 +40,8 @@ interface GameLayoutProps {
 const numberFormatter = new Intl.NumberFormat('pt-BR');
 
 export function GameLayout({
+  activeGame,
+  onSelectGame,
   hud,
   bindings,
   isMuted,
@@ -62,8 +67,15 @@ export function GameLayout({
   return (
     <div className="app-shell">
       <GameHeader
+        activeGame={activeGame}
+        onSelectGame={onSelectGame}
         phase={phase}
-        stats={stats}
+        stats={{
+          score: stats.score,
+          level: stats.level,
+          secondaryLabel: 'Lin',
+          secondaryValue: stats.lines,
+        }}
         isMuted={isMuted}
         isFullscreen={isFullscreen}
         fullscreenSupported={fullscreenSupported}

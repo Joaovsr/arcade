@@ -62,6 +62,10 @@ export interface AiLogEntry {
   readonly turn: number;
   readonly pieceId: number;
   readonly piece: PieceKind;
+  readonly badgeLabel?: string;
+  readonly badgeColor?: string;
+  readonly metaChips?: readonly string[];
+  readonly actionLabels?: readonly string[];
   readonly provider: AiProvider;
   readonly model: string;
   readonly status: AiLogStatus;

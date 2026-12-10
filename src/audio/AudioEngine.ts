@@ -1,4 +1,5 @@
 import type { ClearKind, EngineEvent } from '../engine/types';
+import type { SoundCue } from '../platform/types';
 
 const MUSIC_STEP_MS = 270;
 const BASS_PROGRESSION: readonly number[] = [73.42, 58.27, 65.41, 55.0];
@@ -77,6 +78,44 @@ export class AudioEngine {
       this.musicGain.gain.setTargetAtTime(target, now, 0.06);
     }
     this.syncMusicScheduler();
+  }
+
+  playCue(cue: SoundCue): void {
+    if (this.disposed || this.sfxVolume <= 0) {
+      return;
+    }
+    switch (cue) {
+      case 'move':
+        this.playMove();
+        break;
+      case 'rotate':
+        this.playRotate();
+        break;
+      case 'softDrop':
+        this.playSoftDrop();
+        break;
+      case 'impact':
+        this.playHardDrop();
+        break;
+      case 'clear':
+        this.playLineClear('single', 0, false);
+        break;
+      case 'tetris':
+        this.playLineClear('tetris', 0, false);
+        break;
+      case 'levelUp':
+        this.playLevelUp();
+        break;
+      case 'hold':
+        this.playHold();
+        break;
+      case 'gameOver':
+        this.playGameOver();
+        break;
+      case 'start':
+        this.playStart();
+        break;
+    }
   }
 
   handleEvent(event: EngineEvent): void {

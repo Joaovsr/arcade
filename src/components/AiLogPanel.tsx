@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react';
+import type { GameId } from '../platform/types';
 import {
   DECISIONS_MODEL,
   OPENAI_MODEL_PRESETS,
@@ -25,6 +26,7 @@ import {
 } from './Icons';
 
 export interface AiLogPanelProps {
+  readonly gameId?: GameId;
   readonly snapshot: AiSnapshot;
   readonly onToggleEnabled: () => void;
   readonly onTriggerSingleMove: () => void;
@@ -69,6 +71,13 @@ const GOAL_LABEL: Readonly<Record<AiGoal, string>> = {
   setup_tetris: 'TETRIS',
   stack: 'STACK',
   survive: 'SURVIVE',
+};
+
+const SNAKE_GOAL_LABEL: Readonly<Record<AiGoal, string>> = {
+  clear: 'MAÇÃ',
+  setup_tetris: 'ROTA',
+  stack: 'ESPAÇO',
+  survive: 'FUGA',
 };
 
 const ACTION_SYMBOLS: Readonly<Record<GameAction, string>> = {
@@ -121,6 +130,7 @@ function formatLatency(entry: AiLogEntry, now: number): string {
 }
 
 export function AiLogPanel({
+  gameId = 'tetris',
   snapshot,
   onToggleEnabled,
   onTriggerSingleMove,
@@ -546,7 +556,11 @@ export function AiLogPanel({
           <label htmlFor={realTimeId} className="ai-checkbox-row">
             <div className="ai-checkbox-copy">
               <span className="ai-checkbox-title">Tempo real</span>
-              <span className="ai-checkbox-hint">Gravidade ativa enquanto pensa</span>
+              <span className="ai-checkbox-hint">
+                {gameId === 'snake'
+                  ? 'Avanço contínuo enquanto pensa'
+                  : 'Gravidade ativa enquanto pensa'}
+              </span>
             </div>
             <input
               id={realTimeId}
@@ -626,9 +640,19 @@ export function AiLogPanel({
             </div>
           ) : (
             orderedLogs.map((entry) => {
-              const palette = PIECE_PALETTE[entry.piece];
+              const badgeLabel = entry.badgeLabel ?? entry.piece;
+              const badgeColor =
+                entry.badgeLabel !== undefined
+                  ? (entry.badgeColor ?? '#4ADE80')
+                  : PIECE_PALETTE[entry.piece].fill;
+              const isHexColor = /^#[0-9a-fA-F]{6}$/.test(badgeColor);
               const move = entry.chosenMove;
               const decision = entry.decision;
+              const metaChips = entry.metaChips;
+              const hasGenericMeta = metaChips !== undefined && metaChips.length > 0;
+              const actionLabels = entry.actionLabels;
+              const hasActionLabels = actionLabels !== undefined && actionLabels.length > 0;
+              const winnerMoveId = move?.id ?? decision?.moveId ?? null;
 
               return (
                 <article
@@ -642,12 +666,12 @@ export function AiLogPanel({
                       <span
                         className="ai-piece-badge"
                         style={{
-                          color: palette.fill,
-                          borderColor: `${palette.fill}66`,
-                          backgroundColor: `${palette.fill}1F`,
+                          color: badgeColor,
+                          borderColor: isHexColor ? `${badgeColor}66` : badgeColor,
+                          backgroundColor: isHexColor ? `${badgeColor}1F` : 'var(--bg-panel)',
                         }}
                       >
-                        {entry.piece}
+                        {badgeLabel}
                       </span>
                       <span className="ai-entry-status" data-status={entry.status}>
                         {LOG_STATUS_LABEL[entry.status]}
@@ -658,36 +682,61 @@ export function AiLogPanel({
                     </span>
                   </div>
 
-                  {move !== null && (
+                  {hasGenericMeta ? (
                     <div className="ai-log-meta">
-                      {move.useHold && (
-                        <span className="ai-meta-chip ai-meta-hold">Hold</span>
-                      )}
-                      <span className="ai-meta-chip tabular">Rot {move.rotation}</span>
-                      <span className="ai-meta-chip tabular">
-                        Col {getDisplayColumn(move.piece, move.rotation, move.targetX)}
-                      </span>
-                      {move.linesCleared > 0 && (
-                        <span className="ai-meta-chip ai-meta-lines tabular">
-                          +{move.linesCleared}L
+                      {metaChips.map((chip, idx) => (
+                        <span key={`${entry.id}-meta-${idx}`} className="ai-meta-chip tabular">
+                          {chip}
                         </span>
-                      )}
+                      ))}
                       {decision !== null && (
                         <span className="ai-goal-tag" data-goal={decision.goal}>
-                          {GOAL_LABEL[decision.goal]}
+                          {(gameId === 'snake' ? SNAKE_GOAL_LABEL : GOAL_LABEL)[decision.goal]}
                         </span>
                       )}
                     </div>
+                  ) : (
+                    move !== null && (
+                      <div className="ai-log-meta">
+                        {move.useHold && (
+                          <span className="ai-meta-chip ai-meta-hold">Hold</span>
+                        )}
+                        <span className="ai-meta-chip tabular">Rot {move.rotation}</span>
+                        <span className="ai-meta-chip tabular">
+                          Col {getDisplayColumn(move.piece, move.rotation, move.targetX)}
+                        </span>
+                        {move.linesCleared > 0 && (
+                          <span className="ai-meta-chip ai-meta-lines tabular">
+                            +{move.linesCleared}L
+                          </span>
+                        )}
+                        {decision !== null && (
+                          <span className="ai-goal-tag" data-goal={decision.goal}>
+                            {GOAL_LABEL[decision.goal]}
+                          </span>
+                        )}
+                      </div>
+                    )
                   )}
 
-                  {entry.actions.length > 0 && (
+                  {hasActionLabels ? (
                     <div className="ai-log-actions" aria-label="Sequência de ações">
-                      {entry.actions.map((action, idx) => (
-                        <span key={`${entry.id}-${idx}-${action}`} className="ai-action-chip">
-                          {ACTION_SYMBOLS[action]}
+                      {actionLabels.map((label, idx) => (
+                        <span key={`${entry.id}-act-${idx}`} className="ai-action-chip">
+                          {label}
                         </span>
                       ))}
                     </div>
+                  ) : (
+                    entry.actions.length > 0 && (
+                      <div className="ai-log-actions" aria-label="Sequência de ações">
+                        {entry.actions.map((action, idx) => (
+                          <span key={`${entry.id}-${idx}-${action}`} className="ai-action-chip">
+                            {ACTION_SYMBOLS[action]}
+                          </span>
+                        ))}
+                      </div>
+                    )
                   )}
 
                   {entry.metrics !== null && entry.metrics.topProbabilities.length > 0 && (
@@ -713,7 +762,7 @@ export function AiLogPanel({
                       <div className="ai-prob-bars">
                         {entry.metrics.topProbabilities.map((item) => {
                           const pct = Math.round(item.probability * 100);
-                          const isWinner = move !== null && item.moveId === move.id;
+                          const isWinner = winnerMoveId !== null && item.moveId === winnerMoveId;
                           return (
                             <div
                               key={`${entry.id}-prob-${item.moveId}`}

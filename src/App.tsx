@@ -4,25 +4,45 @@ import type { AiConfig, AiSnapshot } from './ai/types';
 import { AudioEngine } from './audio/AudioEngine';
 import { AiLogPanel } from './components/AiLogPanel';
 import { GameBoard } from './components/GameBoard';
+import { GameHeader } from './components/GameHeader';
 import { GameLayout } from './components/GameLayout';
 import { SettingsDialog } from './components/SettingsDialog';
 import { TetrisEngine } from './engine/TetrisEngine';
 import type { GameAction, GamePhase, HudSnapshot } from './engine/types';
+import { getGameMeta } from './games/registry';
+import { SnakeAiController } from './games/snake/SnakeAiController';
+import { SnakeEngine } from './games/snake/SnakeEngine';
+import { SnakeGameView } from './games/snake/SnakeGameView';
+import { SnakeRenderer } from './games/snake/SnakeRenderer';
+import type { SnakeDirection, SnakeHudSnapshot } from './games/snake/types';
 import { KeyboardController } from './input/KeyboardController';
 import { TouchController } from './input/TouchController';
-import { BoardRenderer, type BoardThemeColors } from './renderer/BoardRenderer';
 import {
-  loadHighScore,
-  loadSettings,
-  saveHighScore,
-  saveSettings,
-} from './storage/persistence';
+  loadActiveGameId,
+  loadGameHighScore,
+  saveActiveGameId,
+  saveGameHighScore,
+} from './platform/storage';
+import type { GameId } from './platform/types';
+import { BoardRenderer, type BoardThemeColors } from './renderer/BoardRenderer';
+import { loadSettings, saveSettings } from './storage/persistence';
 import type { HighScoreRecord, Settings, ThemeId } from './storage/types';
 
 const THEME_META_COLOR: Readonly<Record<ThemeId, string>> = {
   obsidian: '#090B11',
   carbon: '#07090D',
   'slate-light': '#F5F7FB',
+};
+
+const SNAKE_KEY_DIRECTION: Readonly<Record<string, SnakeDirection>> = {
+  ArrowUp: 'up',
+  KeyW: 'up',
+  ArrowDown: 'down',
+  KeyS: 'down',
+  ArrowLeft: 'left',
+  KeyA: 'left',
+  ArrowRight: 'right',
+  KeyD: 'right',
 };
 
 function isTextInputFocused(): boolean {
@@ -45,8 +65,12 @@ function readBoardThemeColors(): BoardThemeColors {
 }
 
 export function App() {
+  const [activeGame, setActiveGame] = useState<GameId>(() => loadActiveGameId());
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
-  const [highScore, setHighScore] = useState<HighScoreRecord>(() => loadHighScore());
+  const [highScore, setHighScore] = useState<HighScoreRecord>(() => loadGameHighScore('tetris'));
+  const [snakeHighScore, setSnakeHighScore] = useState<HighScoreRecord>(() =>
+    loadGameHighScore('snake'),
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(
@@ -58,19 +82,20 @@ export function App() {
       window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   );
 
+  const activeGameRef = useRef<GameId>(activeGame);
   const settingsRef = useRef(settings);
   const highScoreRef = useRef(highScore);
+  const snakeHighScoreRef = useRef(snakeHighScore);
   const settingsOpenRef = useRef(settingsOpen);
   const cellSizeRef = useRef(28);
+  const snakeCellSizeRef = useRef(24);
   const audioRef = useRef<AudioEngine | null>(null);
   const prevVolumesRef = useRef<{ music: number; sfx: number }>({
     music: settings.musicVolume > 0 ? settings.musicVolume : 0.35,
     sfx: settings.sfxVolume > 0 ? settings.sfxVolume : 0.65,
   });
 
-  const [engine] = useState(
-    () => new TetrisEngine({ initialBestScore: highScore.bestScore }),
-  );
+  const [engine] = useState(() => new TetrisEngine({ initialBestScore: highScore.bestScore }));
   const [renderer] = useState(() => new BoardRenderer());
   const [aiController] = useState(
     () =>
@@ -81,10 +106,32 @@ export function App() {
         },
       }),
   );
+
+  const [snakeEngine] = useState(
+    () => new SnakeEngine({ initialBestScore: snakeHighScore.bestScore }),
+  );
+  const [snakeRenderer] = useState(() => new SnakeRenderer());
+  const [snakeAiController] = useState(
+    () =>
+      new SnakeAiController({
+        engine: snakeEngine,
+        onTargetChange: (target) => {
+          snakeRenderer.setAiTarget(target);
+        },
+      }),
+  );
+
   const [hud, setHud] = useState<HudSnapshot>(() => engine.getHudSnapshot());
   const [aiSnapshot, setAiSnapshot] = useState<AiSnapshot>(() => aiController.getSnapshot());
+  const [snakeHud, setSnakeHud] = useState<SnakeHudSnapshot>(() => snakeEngine.getHudSnapshot());
+  const [snakeAiSnapshot, setSnakeAiSnapshot] = useState<AiSnapshot>(() =>
+    snakeAiController.getSnapshot(),
+  );
+
   const phaseKindRef = useRef<GamePhase['kind']>(hud.phase.kind);
   const aiEnabledRef = useRef<boolean>(aiSnapshot.config.enabled);
+  const snakePhaseKindRef = useRef<GamePhase['kind']>(snakeHud.phase.kind);
+  const snakeAiEnabledRef = useRef<boolean>(snakeAiSnapshot.config.enabled);
 
   const handleActionRef = useRef<(action: GameAction) => void>(() => undefined);
 
@@ -94,6 +141,7 @@ export function App() {
         bindings: settings.keyBindings,
         onAction: (action) => handleActionRef.current(action),
         isEnabled: () =>
+          activeGameRef.current === 'tetris' &&
           !settingsOpenRef.current &&
           !isTextInputFocused() &&
           (phaseKindRef.current === 'playing' || phaseKindRef.current === 'paused'),
@@ -112,6 +160,36 @@ export function App() {
     audioRef.current?.unlock();
   }, []);
 
+  const persistTetrisIfHigher = useCallback((score: number, level: number, lines: number) => {
+    const current = highScoreRef.current;
+    if (score > current.bestScore) {
+      const nextRecord: HighScoreRecord = {
+        bestScore: score,
+        bestLevel: Math.max(current.bestLevel, level),
+        bestLines: Math.max(current.bestLines, lines),
+        updatedAt: new Date().toISOString(),
+      };
+      highScoreRef.current = nextRecord;
+      setHighScore(nextRecord);
+      saveGameHighScore('tetris', nextRecord);
+    }
+  }, []);
+
+  const persistSnakeIfHigher = useCallback((score: number, level: number, apples: number) => {
+    const current = snakeHighScoreRef.current;
+    if (score > current.bestScore) {
+      const nextRecord: HighScoreRecord = {
+        bestScore: score,
+        bestLevel: Math.max(current.bestLevel, level),
+        bestLines: Math.max(current.bestLines, apples),
+        updatedAt: new Date().toISOString(),
+      };
+      snakeHighScoreRef.current = nextRecord;
+      setSnakeHighScore(nextRecord);
+      saveGameHighScore('snake', nextRecord);
+    }
+  }, []);
+
   handleActionRef.current = (action: GameAction) => {
     audioRef.current?.unlock();
     if (action === 'pause') {
@@ -125,6 +203,12 @@ export function App() {
     }
     engine.dispatch(action);
   };
+
+  useEffect(() => {
+    activeGameRef.current = activeGame;
+    saveActiveGameId(activeGame);
+    document.title = `${getGameMeta(activeGame).wordmark}.`;
+  }, [activeGame]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -144,21 +228,30 @@ export function App() {
   }, [highScore]);
 
   useEffect(() => {
+    snakeHighScoreRef.current = snakeHighScore;
+  }, [snakeHighScore]);
+
+  useEffect(() => {
     settingsOpenRef.current = settingsOpen;
   }, [settingsOpen]);
 
+  const activePhaseKind = activeGame === 'tetris' ? hud.phase.kind : snakeHud.phase.kind;
+
   useEffect(() => {
     phaseKindRef.current = hud.phase.kind;
+    snakePhaseKindRef.current = snakeHud.phase.kind;
     audioRef.current?.setMusicPlaying(
-      hud.phase.kind === 'playing' && !settingsOpen && !document.hidden,
+      activePhaseKind === 'playing' && !settingsOpen && !document.hidden,
     );
-  }, [hud.phase.kind, settingsOpen]);
+  }, [activePhaseKind, hud.phase.kind, snakeHud.phase.kind, settingsOpen]);
 
   useEffect(() => {
     const audio = new AudioEngine();
     audio.setVolumes(settingsRef.current.musicVolume, settingsRef.current.sfxVolume);
+    const currentPhaseKind =
+      activeGameRef.current === 'tetris' ? phaseKindRef.current : snakePhaseKindRef.current;
     audio.setMusicPlaying(
-      phaseKindRef.current === 'playing' && !settingsOpenRef.current && !document.hidden,
+      currentPhaseKind === 'playing' && !settingsOpenRef.current && !document.hidden,
     );
     audioRef.current = audio;
 
@@ -178,6 +271,15 @@ export function App() {
     void aiController.refreshServerStatus();
     return unsubscribe;
   }, [aiController]);
+
+  useEffect(() => {
+    const unsubscribe = snakeAiController.subscribe((snapshot) => {
+      snakeAiEnabledRef.current = snapshot.config.enabled;
+      setSnakeAiSnapshot(snapshot);
+    });
+    void snakeAiController.refreshServerStatus();
+    return unsubscribe;
+  }, [snakeAiController]);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -201,6 +303,12 @@ export function App() {
       reducedMotion,
       themeColors,
     });
+    snakeRenderer.setOptions({
+      particles: settings.particles,
+      effectsIntensity: settings.effectsIntensity,
+      reducedMotion,
+      themeColors,
+    });
   }, [
     settings.theme,
     settings.showGhost,
@@ -208,25 +316,11 @@ export function App() {
     settings.effectsIntensity,
     reducedMotion,
     renderer,
+    snakeRenderer,
   ]);
 
   useEffect(() => {
-    const persistIfHigher = (score: number, level: number, lines: number) => {
-      const current = highScoreRef.current;
-      if (score > current.bestScore) {
-        const nextRecord: HighScoreRecord = {
-          bestScore: score,
-          bestLevel: Math.max(current.bestLevel, level),
-          bestLines: Math.max(current.bestLines, lines),
-          updatedAt: new Date().toISOString(),
-        };
-        highScoreRef.current = nextRecord;
-        setHighScore(nextRecord);
-        saveHighScore(nextRecord);
-      }
-    };
-
-    const unsubscribe = engine.subscribe((event) => {
+    const unsubscribeTetris = engine.subscribe((event) => {
       if (event.kind === 'hud') {
         phaseKindRef.current = event.snapshot.phase.kind;
         setHud(event.snapshot);
@@ -244,7 +338,27 @@ export function App() {
       } else if (event.kind === 'gameOver') {
         touch.vibrate([30, 40, 30]);
         const snap = engine.getHudSnapshot();
-        persistIfHigher(snap.stats.score, snap.stats.level, snap.stats.lines);
+        persistTetrisIfHigher(snap.stats.score, snap.stats.level, snap.stats.lines);
+      }
+    });
+
+    const unsubscribeSnake = snakeEngine.subscribe((event) => {
+      if (event.kind === 'hud') {
+        snakePhaseKindRef.current = event.snapshot.phase.kind;
+        setSnakeHud(event.snapshot);
+      } else if (event.kind === 'cue') {
+        audioRef.current?.playCue(event.cue);
+      } else if (event.kind === 'start') {
+        snakeRenderer.resetEffects();
+        snakeRenderer.onSnakeEvent(event, snakeCellSizeRef.current);
+      } else if (event.kind === 'eat') {
+        snakeRenderer.onSnakeEvent(event, snakeCellSizeRef.current);
+        touch.vibrate(event.levelUp ? [16, 24, 16] : 12);
+      } else if (event.kind === 'gameOver') {
+        snakeRenderer.onSnakeEvent(event, snakeCellSizeRef.current);
+        touch.vibrate([30, 40, 30]);
+        const snap = snakeEngine.getHudSnapshot();
+        persistSnakeIfHigher(snap.stats.score, snap.stats.level, snap.stats.apples);
       }
     });
 
@@ -255,10 +369,25 @@ export function App() {
         keyboard.reset();
         touch.releaseAll();
         audioRef.current?.setMusicPlaying(false);
-        const snap = engine.getHudSnapshot();
-        persistIfHigher(snap.stats.score, snap.stats.level, snap.stats.lines);
-        if (snap.phase.kind === 'playing') {
+
+        const tetrisSnap = engine.getHudSnapshot();
+        persistTetrisIfHigher(
+          tetrisSnap.stats.score,
+          tetrisSnap.stats.level,
+          tetrisSnap.stats.lines,
+        );
+        if (tetrisSnap.phase.kind === 'playing') {
           engine.pause();
+        }
+
+        const snakeSnap = snakeEngine.getHudSnapshot();
+        persistSnakeIfHigher(
+          snakeSnap.stats.score,
+          snakeSnap.stats.level,
+          snakeSnap.stats.apples,
+        );
+        if (snakeSnap.phase.kind === 'playing') {
+          snakeEngine.pause();
         }
       }
     };
@@ -277,14 +406,102 @@ export function App() {
     document.addEventListener('fullscreenchange', handleFullscreenChange);
 
     return () => {
-      unsubscribe();
+      unsubscribeTetris();
+      unsubscribeSnake();
       keyboard.detach();
       touch.releaseAll();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleBlur);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
     };
-  }, [engine, renderer, keyboard, touch]);
+  }, [
+    engine,
+    renderer,
+    snakeEngine,
+    snakeRenderer,
+    keyboard,
+    touch,
+    persistTetrisIfHigher,
+    persistSnakeIfHigher,
+  ]);
+
+  useEffect(() => {
+    if (activeGame !== 'snake' || settingsOpen) {
+      return;
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+      if (isTextInputFocused()) {
+        return;
+      }
+
+      if (event.code === 'Escape') {
+        const phase = snakePhaseKindRef.current;
+        if (phase === 'playing' || phase === 'paused') {
+          event.preventDefault();
+          audioRef.current?.unlock();
+          snakeEngine.togglePause();
+        }
+        return;
+      }
+
+      const direction = SNAKE_KEY_DIRECTION[event.code];
+      if (direction === undefined) {
+        return;
+      }
+      if (snakeAiEnabledRef.current) {
+        return;
+      }
+      if (snakePhaseKindRef.current === 'playing') {
+        event.preventDefault();
+        audioRef.current?.unlock();
+        snakeEngine.setDirection(direction);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeGame, settingsOpen, snakeEngine]);
+
+  const handleSelectGame = useCallback(
+    (nextId: GameId) => {
+      if (nextId === activeGameRef.current) {
+        return;
+      }
+      unlockAudio();
+      keyboard.reset();
+      touch.releaseAll();
+
+      if (activeGameRef.current === 'tetris') {
+        if (aiController.getSnapshot().config.enabled) {
+          aiController.setConfig({ enabled: false });
+        }
+        if (engine.getHudSnapshot().phase.kind === 'playing') {
+          engine.pause();
+        }
+      } else {
+        if (snakeAiController.getSnapshot().config.enabled) {
+          snakeAiController.setConfig({ enabled: false });
+        }
+        if (snakeEngine.getHudSnapshot().phase.kind === 'playing') {
+          snakeEngine.pause();
+        }
+      }
+
+      setActiveGame(nextId);
+      const nextPhase =
+        nextId === 'tetris'
+          ? engine.getHudSnapshot().phase.kind
+          : snakeEngine.getHudSnapshot().phase.kind;
+      audioRef.current?.setMusicPlaying(
+        nextPhase === 'playing' && !settingsOpenRef.current && !document.hidden,
+      );
+    },
+    [aiController, engine, keyboard, snakeAiController, snakeEngine, touch, unlockAudio],
+  );
 
   const handleStart = useCallback(() => {
     unlockAudio();
@@ -317,6 +534,48 @@ export function App() {
     engine.cancelRestart();
   }, [engine]);
 
+  const handleSnakeStart = useCallback(() => {
+    unlockAudio();
+    snakeEngine.setBestScore(snakeHighScoreRef.current.bestScore);
+    snakeEngine.start();
+  }, [snakeEngine, unlockAudio]);
+
+  const handleSnakeResume = useCallback(() => {
+    unlockAudio();
+    snakeEngine.resume();
+  }, [snakeEngine, unlockAudio]);
+
+  const handleSnakeTogglePause = useCallback(() => {
+    unlockAudio();
+    snakeEngine.togglePause();
+  }, [snakeEngine, unlockAudio]);
+
+  const handleSnakeRequestRestart = useCallback(() => {
+    unlockAudio();
+    snakeEngine.requestRestart();
+  }, [snakeEngine, unlockAudio]);
+
+  const handleSnakeConfirmRestart = useCallback(() => {
+    unlockAudio();
+    snakeEngine.setBestScore(snakeHighScoreRef.current.bestScore);
+    snakeEngine.confirmRestart();
+  }, [snakeEngine, unlockAudio]);
+
+  const handleSnakeCancelRestart = useCallback(() => {
+    snakeEngine.cancelRestart();
+  }, [snakeEngine]);
+
+  const handleSnakeDirection = useCallback(
+    (direction: SnakeDirection) => {
+      unlockAudio();
+      if (snakeAiEnabledRef.current) {
+        return;
+      }
+      snakeEngine.setDirection(direction);
+    },
+    [snakeEngine, unlockAudio],
+  );
+
   const handleOpenSettings = useCallback(() => {
     unlockAudio();
     keyboard.reset();
@@ -324,8 +583,11 @@ export function App() {
     if (engine.getHudSnapshot().phase.kind === 'playing') {
       engine.pause();
     }
+    if (snakeEngine.getHudSnapshot().phase.kind === 'playing') {
+      snakeEngine.pause();
+    }
     setSettingsOpen(true);
-  }, [engine, keyboard, touch, unlockAudio]);
+  }, [engine, snakeEngine, keyboard, touch, unlockAudio]);
 
   const handleCloseSettings = useCallback(() => {
     setSettingsOpen(false);
@@ -392,6 +654,16 @@ export function App() {
     }
   }, [engine, keyboard, touch]);
 
+  const ensureSnakePlayingForAi = useCallback(() => {
+    const currentPhase = snakeEngine.getHudSnapshot().phase.kind;
+    if (currentPhase === 'menu' || currentPhase === 'gameover') {
+      snakeEngine.setBestScore(snakeHighScoreRef.current.bestScore);
+      snakeEngine.start();
+    } else if (currentPhase === 'paused') {
+      snakeEngine.resume();
+    }
+  }, [snakeEngine]);
+
   const handleToggleAiPanel = useCallback(() => {
     setAiPanelOpen((open) => !open);
   }, []);
@@ -437,56 +709,152 @@ export function App() {
     [aiController],
   );
 
+  const handleSnakeToggleAiEnabled = useCallback(() => {
+    unlockAudio();
+    const willEnable = !snakeAiController.getSnapshot().config.enabled;
+    if (willEnable) {
+      ensureSnakePlayingForAi();
+    }
+    snakeAiController.toggleEnabled();
+  }, [snakeAiController, ensureSnakePlayingForAi, unlockAudio]);
+
+  const handleSnakeTriggerSingleMove = useCallback(() => {
+    unlockAudio();
+    ensureSnakePlayingForAi();
+    snakeAiController.triggerSingleMove();
+  }, [snakeAiController, ensureSnakePlayingForAi, unlockAudio]);
+
+  const handleSnakeClearAiLogs = useCallback(() => {
+    snakeAiController.clearLogs();
+  }, [snakeAiController]);
+
+  const handleSnakeChangeAiConfig = useCallback(
+    (patch: Partial<AiConfig>) => {
+      if (patch.enabled === true) {
+        unlockAudio();
+        ensureSnakePlayingForAi();
+      }
+      snakeAiController.setConfig(patch);
+    },
+    [snakeAiController, ensureSnakePlayingForAi, unlockAudio],
+  );
+
+  const handleSnakeRefreshLmStudio = useCallback(
+    (baseUrl?: string) => {
+      void snakeAiController.refreshLmStudioModels(baseUrl);
+    },
+    [snakeAiController],
+  );
+
   return (
     <>
-      <GameLayout
-        hud={hud}
-        bindings={settings.keyBindings}
-        isMuted={isMuted}
-        isFullscreen={isFullscreen}
-        fullscreenSupported={fullscreenSupported}
-        aiPanelOpen={aiPanelOpen}
-        aiEnabled={aiSnapshot.config.enabled}
-        aiStatus={aiSnapshot.status}
-        onToggleAiPanel={handleToggleAiPanel}
-        onCloseAiPanel={handleCloseAiPanel}
-        onToggleMute={handleToggleMute}
-        onOpenSettings={handleOpenSettings}
-        onToggleFullscreen={handleToggleFullscreen}
-        onTogglePause={handleTogglePause}
-        onTouchPress={handleTouchPress}
-        onTouchRelease={handleTouchRelease}
-        onUserInteract={unlockAudio}
-        board={
-          <GameBoard
-            engine={engine}
-            renderer={renderer}
-            keyboard={keyboard}
-            touch={touch}
-            aiController={aiController}
-            cellSizeRef={cellSizeRef}
-            phase={hud.phase}
-            stats={hud.stats}
-            onStart={handleStart}
-            onResume={handleResume}
-            onRequestRestart={handleRequestRestart}
-            onConfirmRestart={handleConfirmRestart}
-            onCancelRestart={handleCancelRestart}
-            onOpenSettings={handleOpenSettings}
-          />
-        }
-        aiPanel={
-          <AiLogPanel
-            snapshot={aiSnapshot}
-            onToggleEnabled={handleToggleAiEnabled}
-            onTriggerSingleMove={handleTriggerSingleMove}
-            onClearLogs={handleClearAiLogs}
-            onChangeConfig={handleChangeAiConfig}
-            onRefreshLmStudio={handleRefreshLmStudio}
-            onClose={handleCloseAiPanel}
-          />
-        }
-      />
+      {activeGame === 'tetris' ? (
+        <GameLayout
+          activeGame={activeGame}
+          onSelectGame={handleSelectGame}
+          hud={hud}
+          bindings={settings.keyBindings}
+          isMuted={isMuted}
+          isFullscreen={isFullscreen}
+          fullscreenSupported={fullscreenSupported}
+          aiPanelOpen={aiPanelOpen}
+          aiEnabled={aiSnapshot.config.enabled}
+          aiStatus={aiSnapshot.status}
+          onToggleAiPanel={handleToggleAiPanel}
+          onCloseAiPanel={handleCloseAiPanel}
+          onToggleMute={handleToggleMute}
+          onOpenSettings={handleOpenSettings}
+          onToggleFullscreen={handleToggleFullscreen}
+          onTogglePause={handleTogglePause}
+          onTouchPress={handleTouchPress}
+          onTouchRelease={handleTouchRelease}
+          onUserInteract={unlockAudio}
+          board={
+            <GameBoard
+              engine={engine}
+              renderer={renderer}
+              keyboard={keyboard}
+              touch={touch}
+              aiController={aiController}
+              cellSizeRef={cellSizeRef}
+              phase={hud.phase}
+              stats={hud.stats}
+              onStart={handleStart}
+              onResume={handleResume}
+              onRequestRestart={handleRequestRestart}
+              onConfirmRestart={handleConfirmRestart}
+              onCancelRestart={handleCancelRestart}
+              onOpenSettings={handleOpenSettings}
+            />
+          }
+          aiPanel={
+            <AiLogPanel
+              gameId="tetris"
+              snapshot={aiSnapshot}
+              onToggleEnabled={handleToggleAiEnabled}
+              onTriggerSingleMove={handleTriggerSingleMove}
+              onClearLogs={handleClearAiLogs}
+              onChangeConfig={handleChangeAiConfig}
+              onRefreshLmStudio={handleRefreshLmStudio}
+              onClose={handleCloseAiPanel}
+            />
+          }
+        />
+      ) : (
+        <SnakeGameView
+          engine={snakeEngine}
+          renderer={snakeRenderer}
+          aiController={snakeAiController}
+          hud={snakeHud}
+          aiPanelOpen={aiPanelOpen}
+          cellSizeRef={snakeCellSizeRef}
+          onStart={handleSnakeStart}
+          onResume={handleSnakeResume}
+          onRequestRestart={handleSnakeRequestRestart}
+          onConfirmRestart={handleSnakeConfirmRestart}
+          onCancelRestart={handleSnakeCancelRestart}
+          onOpenSettings={handleOpenSettings}
+          onDirection={handleSnakeDirection}
+          onCloseAiPanel={handleCloseAiPanel}
+          onUserInteract={unlockAudio}
+          header={
+            <GameHeader
+              activeGame={activeGame}
+              onSelectGame={handleSelectGame}
+              phase={snakeHud.phase}
+              stats={{
+                score: snakeHud.stats.score,
+                level: snakeHud.stats.level,
+                secondaryLabel: 'Maçãs',
+                secondaryValue: snakeHud.stats.apples,
+              }}
+              isMuted={isMuted}
+              isFullscreen={isFullscreen}
+              fullscreenSupported={fullscreenSupported}
+              aiPanelOpen={aiPanelOpen}
+              aiEnabled={snakeAiSnapshot.config.enabled}
+              aiStatus={snakeAiSnapshot.status}
+              onToggleAiPanel={handleToggleAiPanel}
+              onToggleMute={handleToggleMute}
+              onOpenSettings={handleOpenSettings}
+              onToggleFullscreen={handleToggleFullscreen}
+              onTogglePause={handleSnakeTogglePause}
+            />
+          }
+          aiPanel={
+            <AiLogPanel
+              gameId="snake"
+              snapshot={snakeAiSnapshot}
+              onToggleEnabled={handleSnakeToggleAiEnabled}
+              onTriggerSingleMove={handleSnakeTriggerSingleMove}
+              onClearLogs={handleSnakeClearAiLogs}
+              onChangeConfig={handleSnakeChangeAiConfig}
+              onRefreshLmStudio={handleSnakeRefreshLmStudio}
+              onClose={handleCloseAiPanel}
+            />
+          }
+        />
+      )}
 
       <SettingsDialog
         open={settingsOpen}

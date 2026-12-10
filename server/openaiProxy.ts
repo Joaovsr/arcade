@@ -13,6 +13,13 @@ import {
   type AiReasoningEffort,
   type CandidateMove,
 } from '../src/ai/types';
+import {
+  GAME_IDS,
+  type GameId,
+  type GenericAiDecideRequest,
+  type GenericAiGoalOption,
+  type GenericAiOption,
+} from '../src/platform/types';
 import { getPieceCells } from '../src/engine/tetrominoes';
 import { PIECE_KINDS, type PieceKind, type Rotation } from '../src/engine/types';
 
@@ -141,6 +148,97 @@ function parseCandidateMove(value: unknown): CandidateMove | null {
     bumpiness,
     heuristicScore,
   };
+}
+
+function isGameId(value: unknown): value is GameId {
+  return typeof value === 'string' && GAME_IDS.some((id) => id === value);
+}
+
+function parseGenericDecideRequest(
+  raw: unknown,
+  defaultModel: string,
+): GenericAiDecideRequest | null {
+  if (!isRecord(raw) || !Array.isArray(raw.options) || raw.options.length === 0) {
+    return null;
+  }
+  if (
+    !isGameId(raw.gameId) ||
+    !isFiniteNumber(raw.turn) ||
+    typeof raw.systemGuide !== 'string' ||
+    raw.systemGuide.trim().length === 0 ||
+    typeof raw.stateSummary !== 'string' ||
+    typeof raw.dangerInstruction !== 'string' ||
+    !Array.isArray(raw.goals) ||
+    raw.goals.length < 2
+  ) {
+    return null;
+  }
+
+  const options: GenericAiOption[] = [];
+  for (const item of raw.options) {
+    if (
+      !isRecord(item) ||
+      !isFiniteNumber(item.id) ||
+      !Number.isInteger(item.id) ||
+      typeof item.label !== 'string' ||
+      typeof item.description !== 'string'
+    ) {
+      return null;
+    }
+    options.push({
+      id: item.id,
+      label: item.label.trim(),
+      description: item.description.trim(),
+      dangerHint: isFiniteNumber(item.dangerHint) ? item.dangerHint : undefined,
+    });
+  }
+
+  const goals: GenericAiGoalOption[] = [];
+  for (const item of raw.goals) {
+    if (
+      !isRecord(item) ||
+      (typeof item.value !== 'string' && typeof item.value !== 'boolean') ||
+      !isAiGoal(item.value) ||
+      typeof item.description !== 'string'
+    ) {
+      return null;
+    }
+    goals.push({
+      value: item.value,
+      description: item.description.trim(),
+    });
+  }
+
+  const modelValue =
+    typeof raw.model === 'string' && raw.model.trim().length > 0
+      ? raw.model.trim()
+      : defaultModel;
+  const reasoningEffort: AiReasoningEffort = isReasoningEffort(raw.reasoningEffort)
+    ? raw.reasoningEffort
+    : 'minimal';
+
+  return {
+    gameId: raw.gameId,
+    model: modelValue,
+    baseUrl:
+      typeof raw.baseUrl === 'string' && raw.baseUrl.trim().length > 0
+        ? raw.baseUrl.trim()
+        : undefined,
+    reasoningEffort,
+    turn: raw.turn,
+    systemGuide: raw.systemGuide.trim(),
+    stateSummary: raw.stateSummary,
+    dangerInstruction: raw.dangerInstruction.trim(),
+    goals,
+    options,
+  };
+}
+
+function formatGenericPromptInput(request: GenericAiDecideRequest): string {
+  const optionLines = request.options.map(
+    (option) => `${option.id}: ${option.label} | ${option.description}`,
+  );
+  return [request.stateSummary, '', 'Opções (escolha o melhor moveId):', ...optionLines].join('\n');
 }
 
 function parseDecideRequest(raw: unknown, defaultModel: string): AiDecideRequest | null {
@@ -465,11 +563,24 @@ async function handleDecideRequest(
     return;
   }
 
-  const decideRequest = parseDecideRequest(parsedBody, envConfig.defaultModel);
-  if (decideRequest === null) {
+  const genericRequest = parseGenericDecideRequest(parsedBody, envConfig.defaultModel);
+  const decideRequest =
+    genericRequest === null ? parseDecideRequest(parsedBody, envConfig.defaultModel) : null;
+  if (genericRequest === null && decideRequest === null) {
     sendJson(res, 400, { error: 'Campos obrigatórios inválidos em /api/ai/decide' });
     return;
   }
+  const activeModel = genericRequest !== null ? genericRequest.model : decideRequest!.model;
+  const activeEffort =
+    genericRequest !== null ? genericRequest.reasoningEffort : decideRequest!.reasoningEffort;
+  const activeInstructions =
+    genericRequest !== null
+      ? `${genericRequest.systemGuide} Escreva reason em português conciso com no máximo 14 palavras.`
+      : SYSTEM_INSTRUCTIONS;
+  const activeInput =
+    genericRequest !== null
+      ? formatGenericPromptInput(genericRequest)
+      : formatCompactInput(decideRequest!);
 
   if (envConfig.apiKey.length === 0) {
     sendJson(res, 503, { error: 'OPENAI_API_KEY não configurada em .env.local' });
@@ -502,13 +613,13 @@ async function handleDecideRequest(
   res.flushHeaders();
 
   const payload: Record<string, unknown> = {
-    model: decideRequest.model,
-    instructions: SYSTEM_INSTRUCTIONS,
-    input: formatCompactInput(decideRequest),
+    model: activeModel,
+    instructions: activeInstructions,
+    input: activeInput,
     text: {
       format: {
         type: 'json_schema',
-        name: 'tetris_decision',
+        name: 'arcade_decision',
         strict: true,
         schema: DECISION_RESPONSE_SCHEMA,
       },
@@ -517,8 +628,8 @@ async function handleDecideRequest(
     stream: true,
   };
 
-  if (supportsReasoningEffort(decideRequest.model)) {
-    payload.reasoning = { effort: decideRequest.reasoningEffort };
+  if (supportsReasoningEffort(activeModel)) {
+    payload.reasoning = { effort: activeEffort };
   }
 
   let upstreamRes: Response;
@@ -766,6 +877,211 @@ function buildDecisionsSummaryReason(
   return `${holdText} na col ${col} (${clearText}) · confiança ${confPct}%${dangerText}.`;
 }
 
+async function handleGenericDecisionsApiRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  apiKey: string,
+  generic: GenericAiDecideRequest,
+): Promise<void> {
+  const firstOption = generic.options[0];
+  if (firstOption === undefined) {
+    sendJson(res, 400, { error: 'Nenhuma opção informada' });
+    return;
+  }
+
+  if (generic.options.length === 1) {
+    const dangerProbability =
+      firstOption.dangerHint !== undefined
+        ? Math.max(0, Math.min(1, firstOption.dangerHint))
+        : 0.1;
+    const metrics: AiDecisionMetrics = {
+      confidence: 1,
+      dangerProbability,
+      cachedTokens: 0,
+      topProbabilities: [
+        {
+          moveId: firstOption.id,
+          label: firstOption.label,
+          probability: 1,
+        },
+      ],
+    };
+    sendJson(res, 200, {
+      model: DECISIONS_MODEL,
+      decision: {
+        moveId: firstOption.id,
+        goal: generic.goals[0]?.value ?? 'stack',
+        reason: `${firstOption.label} (única jogada segura) · confiança 100%.`,
+      },
+      metrics,
+      usage: { input: 0, output: 0 },
+    });
+    return;
+  }
+
+  const upstreamController = new AbortController();
+  const abortUpstream = (): void => {
+    if (!upstreamController.signal.aborted) {
+      upstreamController.abort();
+    }
+  };
+  req.on('close', () => {
+    if (!req.complete) {
+      abortUpstream();
+    }
+  });
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      abortUpstream();
+    }
+  });
+
+  const questions: DecisionCreateParams['questions'] = [
+    {
+      type: 'choice',
+      name: 'best_move',
+      instructions: `Select the strongest legal move for ${generic.gameId} from the candidate options.`,
+      choices: generic.options.map((option) => ({
+        value: `move_${option.id}`,
+        description: `${option.label}: ${option.description}`,
+      })),
+    },
+    {
+      type: 'choice',
+      name: 'strategy_goal',
+      instructions: 'Select the primary tactical goal for this turn.',
+      choices: generic.goals.map((g) => ({
+        value: g.value,
+        description: g.description,
+      })),
+    },
+    {
+      type: 'predicate',
+      name: 'board_danger',
+      instructions: generic.dangerInstruction,
+    },
+  ];
+
+  const client = new OpenAI({ apiKey });
+
+  try {
+    const response = await client.decisions.create(
+      {
+        model: DECISIONS_MODEL,
+        prompt_cache_key: `arcade-decisions-${generic.gameId}-v1`,
+        input: [
+          {
+            role: 'developer',
+            content: [
+              {
+                type: 'input_text',
+                text: generic.systemGuide,
+                prompt_cache_breakpoint: { mode: 'explicit' },
+              },
+            ],
+          },
+          {
+            role: 'user',
+            content: formatGenericPromptInput(generic),
+          },
+        ],
+        questions,
+      },
+      { signal: upstreamController.signal },
+    );
+
+    if (upstreamController.signal.aborted || res.writableEnded) {
+      return;
+    }
+
+    const optionById = new Map<number, GenericAiOption>();
+    for (const opt of generic.options) {
+      optionById.set(opt.id, opt);
+    }
+
+    let chosenOption: GenericAiOption = firstOption;
+    let confidence = 0;
+    let topProbabilities: AiMoveProbability[] = [];
+    let goal: AiGoal = generic.goals[0]?.value ?? 'stack';
+    let dangerProbability: number | null = null;
+
+    for (const answer of response.answers) {
+      if (answer.type === 'choice' && answer.name === 'best_move') {
+        const parsedId = parseMoveChoiceValue(answer.choice);
+        if (parsedId !== null) {
+          const matched = optionById.get(parsedId);
+          if (matched !== undefined) {
+            chosenOption = matched;
+          }
+        }
+        confidence = Math.max(0, Math.min(1, answer.confidence));
+        const ranked: AiMoveProbability[] = [];
+        for (const item of answer.probabilities) {
+          const id = parseMoveChoiceValue(item.value);
+          if (id === null) {
+            continue;
+          }
+          const matched = optionById.get(id);
+          if (matched === undefined) {
+            continue;
+          }
+          ranked.push({
+            moveId: id,
+            label: matched.label,
+            probability: Math.max(0, Math.min(1, item.probability)),
+          });
+        }
+        ranked.sort((a, b) => b.probability - a.probability);
+        topProbabilities = ranked.slice(0, 3);
+      } else if (answer.type === 'choice' && answer.name === 'strategy_goal') {
+        if (isAiGoal(answer.choice)) {
+          goal = answer.choice;
+        }
+      } else if (answer.type === 'predicate' && answer.name === 'board_danger') {
+        dangerProbability = Math.max(0, Math.min(1, answer.probability));
+      }
+    }
+
+    const metrics: AiDecisionMetrics = {
+      confidence,
+      dangerProbability,
+      cachedTokens: response.usage.input_tokens_details.cached_tokens,
+      topProbabilities,
+    };
+
+    const dangerText =
+      dangerProbability !== null ? ` · risco ${Math.round(dangerProbability * 100)}%` : '';
+    const reason = `${chosenOption.label} (${chosenOption.description}) · confiança ${Math.round(confidence * 100)}%${dangerText}.`;
+
+    sendJson(res, 200, {
+      model: response.model,
+      decision: {
+        moveId: chosenOption.id,
+        goal,
+        reason,
+      },
+      metrics,
+      usage: {
+        input: response.usage.input_tokens,
+        output: response.usage.output_tokens,
+      },
+    });
+  } catch (error: unknown) {
+    if (upstreamController.signal.aborted || res.writableEnded) {
+      return;
+    }
+    const status =
+      isRecord(error) && isFiniteNumber(error.status) && error.status >= 400 && error.status < 600
+        ? Math.round(error.status)
+        : 502;
+    const message =
+      error instanceof Error && error.message.trim().length > 0
+        ? sanitizeErrorMessage(error.message.trim())
+        : 'Falha ao consultar OpenAI Decisions API';
+    sendJson(res, status, { error: message });
+  }
+}
+
 async function handleDecisionsApiRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -794,6 +1110,12 @@ async function handleDecisionsApiRequest(
     parsedJson = JSON.parse(rawBody);
   } catch {
     sendJson(res, 400, { error: 'JSON inválido na requisição' });
+    return;
+  }
+
+  const generic = parseGenericDecideRequest(parsedJson, DECISIONS_MODEL);
+  if (generic !== null) {
+    await handleGenericDecisionsApiRequest(req, res, envConfig.apiKey, generic);
     return;
   }
 
@@ -1084,13 +1406,19 @@ async function handleLmStudioDecideRequest(
     return;
   }
 
-  const body = parseDecideRequest(parsedJson, envConfig.lmStudioModel);
-  if (body === null) {
+  const genericBody = parseGenericDecideRequest(parsedJson, envConfig.lmStudioModel);
+  const body = genericBody === null ? parseDecideRequest(parsedJson, envConfig.lmStudioModel) : null;
+  if (genericBody === null && body === null) {
     sendJson(res, 400, { error: 'Parâmetros inválidos para /api/ai/lmstudio/decide' });
     return;
   }
 
-  const baseUrl = normalizeLmStudioBaseUrl(body.baseUrl, envConfig.lmStudioUrl);
+  const requestedBaseUrl = genericBody !== null ? genericBody.baseUrl : body!.baseUrl;
+  const requestedModel = genericBody !== null ? genericBody.model : body!.model;
+  const requestedEffort =
+    genericBody !== null ? genericBody.reasoningEffort : body!.reasoningEffort;
+
+  const baseUrl = normalizeLmStudioBaseUrl(requestedBaseUrl, envConfig.lmStudioUrl);
   if (baseUrl === null) {
     sendJson(res, 400, {
       error: 'URL do LM Studio inválida. Use um endereço local (ex.: http://127.0.0.1:1234).',
@@ -1115,43 +1443,53 @@ async function handleLmStudioDecideRequest(
     }
   });
 
-  const lmInstructions = [
-    'Você é um jogador especialista de Tetris em tempo real.',
-    'Escolha o moveId mais forte da lista (prefira maior h, holesΔ <= 0, clear alto e maxH baixo).',
-    'Responda APENAS JSON válido: {"moveId": <int>, "goal": "clear"|"stack"|"setup_tetris"|"survive", "reason": "<até 10 palavras em português>"}.',
-  ].join(' ');
+  const lmInstructions =
+    genericBody !== null
+      ? `${genericBody.systemGuide} Responda APENAS JSON válido: {"moveId": <int>, "goal": "clear"|"stack"|"setup_tetris"|"survive", "reason": "<até 10 palavras em português>"}.`
+      : [
+          'Você é um jogador especialista de Tetris em tempo real.',
+          'Escolha o moveId mais forte da lista (prefira maior h, holesΔ <= 0, clear alto e maxH baixo).',
+          'Responda APENAS JSON válido: {"moveId": <int>, "goal": "clear"|"stack"|"setup_tetris"|"survive", "reason": "<até 10 palavras em português>"}.',
+        ].join(' ');
 
   const lmEffort =
-    body.reasoningEffort === 'minimal'
+    requestedEffort === 'minimal'
       ? 'none'
-      : body.reasoningEffort === 'low'
+      : requestedEffort === 'low'
         ? 'low'
         : 'medium';
   const lmMaxTokens =
-    body.reasoningEffort === 'minimal'
+    requestedEffort === 'minimal'
       ? 110
-      : body.reasoningEffort === 'low'
+      : requestedEffort === 'low'
         ? 1024
         : 1600;
-  const topCandidates = body.candidates.slice(0, 8);
-  const nonEmptyRows = body.boardAscii
-    .split('\n')
-    .filter((row) => row.includes('#'));
-  const compactBoard = nonEmptyRows.length > 0 ? nonEmptyRows.join('\n') : '(vazio)';
-  const lmUserPrompt = [
-    `Turno ${body.turn} | Peça: ${body.piece} | Hold: ${body.hold ?? 'vazio'} | Próx: ${body.nextQueue.join(',')}`,
-    `Linhas ocupadas:\n${compactBoard}`,
-    'Opções (escolha o melhor moveId):',
-    ...topCandidates.map((move) => {
-      const actionLabel = move.useHold ? `HOLD->${move.piece}` : move.piece;
-      const holesDelta = move.holesDelta > 0 ? `+${move.holesDelta}` : `${move.holesDelta}`;
-      return `${move.id}: ${actionLabel} col=${getDisplayCol(move)} rot=${move.rotation} clear=${move.linesCleared} holesΔ=${holesDelta} maxH=${move.maxHeight} h=${move.heuristicScore.toFixed(1)}`;
-    }),
-  ].join('\n');
+
+  let lmUserPrompt: string;
+  if (genericBody !== null) {
+    lmUserPrompt = formatGenericPromptInput(genericBody);
+  } else {
+    const tetrisBody = body!;
+    const topCandidates = tetrisBody.candidates.slice(0, 8);
+    const nonEmptyRows = tetrisBody.boardAscii
+      .split('\n')
+      .filter((row) => row.includes('#'));
+    const compactBoard = nonEmptyRows.length > 0 ? nonEmptyRows.join('\n') : '(vazio)';
+    lmUserPrompt = [
+      `Turno ${tetrisBody.turn} | Peça: ${tetrisBody.piece} | Hold: ${tetrisBody.hold ?? 'vazio'} | Próx: ${tetrisBody.nextQueue.join(',')}`,
+      `Linhas ocupadas:\n${compactBoard}`,
+      'Opções (escolha o melhor moveId):',
+      ...topCandidates.map((move) => {
+        const actionLabel = move.useHold ? `HOLD->${move.piece}` : move.piece;
+        const holesDelta = move.holesDelta > 0 ? `+${move.holesDelta}` : `${move.holesDelta}`;
+        return `${move.id}: ${actionLabel} col=${getDisplayCol(move)} rot=${move.rotation} clear=${move.linesCleared} holesΔ=${holesDelta} maxH=${move.maxHeight} h=${move.heuristicScore.toFixed(1)}`;
+      }),
+    ].join('\n');
+  }
 
   const buildPayload = (withSchema: boolean, withEffort: boolean): Record<string, unknown> => {
     const base: Record<string, unknown> = {
-      model: body.model,
+      model: requestedModel,
       messages: [
         { role: 'system', content: lmInstructions },
         { role: 'user', content: lmUserPrompt },
