@@ -1033,7 +1033,34 @@ function buildOpenSpaceRoute(frame: SnakeRenderFrame, maxSteps: number): SnakeDi
   return dirs.length > 0 ? dirs : null;
 }
 
-export function planSnakeRoutes(frame: SnakeRenderFrame): SnakeRoutePlan[] {
+export interface SnakeRoutePlanOptions {
+  readonly mode?: 'heuristic' | 'blind';
+  readonly rng?: () => number;
+}
+
+export interface ReanchorSnakeRouteOptions {
+  readonly allowReplan?: boolean;
+}
+
+function shuffleRoutesInPlace<T>(items: T[], rng: () => number): T[] {
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const raw = rng();
+    const clamped = Number.isFinite(raw) ? Math.min(0.999999999, Math.max(0, raw)) : 0;
+    const j = Math.floor(clamped * (i + 1));
+    const left = items[i];
+    const right = items[j];
+    if (left !== undefined && right !== undefined) {
+      items[i] = right;
+      items[j] = left;
+    }
+  }
+  return items;
+}
+
+export function planSnakeRoutes(
+  frame: SnakeRenderFrame,
+  options: SnakeRoutePlanOptions = {},
+): SnakeRoutePlan[] {
   const head = frame.segments[0];
   if (head === undefined) {
     return [];
@@ -1121,7 +1148,10 @@ export function planSnakeRoutes(frame: SnakeRenderFrame): SnakeRoutePlan[] {
     return a.steps - b.steps;
   });
 
-  const selected = drafts.slice(0, 6);
+  const selected =
+    options.mode === 'blind'
+      ? shuffleRoutesInPlace([...drafts], options.rng ?? Math.random)
+      : drafts.slice(0, 6);
   if (selected.length === 0) {
     const fallbackOpt = evaluateSnakeOptions(frame)[0];
     if (fallbackOpt === undefined) {
@@ -1168,6 +1198,7 @@ export function planSnakeRoutes(frame: SnakeRenderFrame): SnakeRoutePlan[] {
 export function reanchorSnakeRoute(
   liveFrame: SnakeRenderFrame,
   chosen: SnakeRoutePlan,
+  options: ReanchorSnakeRouteOptions = {},
 ): { readonly directions: readonly SnakeDirection[]; readonly path: readonly GridPoint[] } | null {
   const liveHead = liveFrame.segments[0];
   if (liveHead === undefined) {
@@ -1191,6 +1222,10 @@ export function reanchorSnakeRoute(
         return { directions: sim.directions, path: sim.path };
       }
     }
+  }
+
+  if (options.allowReplan === false) {
+    return null;
   }
 
   const freshRoutes = planSnakeRoutes(liveFrame);

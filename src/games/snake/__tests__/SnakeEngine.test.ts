@@ -489,4 +489,63 @@ describe('SnakeAiController', () => {
 
     controller.dispose();
   });
+
+  it('shuffles all snake routes without truncation in blind mode and disables replanning when allowReplan is false', () => {
+    let state = 1337;
+    const lcgRng = (): number => {
+      state = (state * 1664525 + 1013904223) >>> 0;
+      return state / 0x100000000;
+    };
+
+    const segments = [
+      { x: 5, y: 9 },
+      { x: 4, y: 9 },
+      { x: 3, y: 9 },
+    ];
+    const frame: SnakeRenderFrame = {
+      segments,
+      previousSegments: segments,
+      food: { x: 9, y: 12 },
+      direction: 'right',
+      stepProgress: 0,
+      phase: 'playing',
+      stepId: 1,
+    };
+
+    const heuristicRoutes = planSnakeRoutes(frame);
+    const blindRoutes = planSnakeRoutes(frame, { mode: 'blind', rng: lcgRng });
+
+    expect(blindRoutes.length).toBeGreaterThanOrEqual(heuristicRoutes.length);
+    expect(blindRoutes.map((r) => r.id)).toEqual(
+      Array.from({ length: blindRoutes.length }, (_, idx) => idx + 1),
+    );
+    const blindDirKeys = new Set(blindRoutes.map((r) => r.directions.join(',')));
+    for (const route of heuristicRoutes) {
+      expect(blindDirKeys.has(route.directions.join(','))).toBe(true);
+    }
+
+    const driftedSegments = [
+      { x: 7, y: 9 },
+      { x: 6, y: 9 },
+      { x: 5, y: 9 },
+    ];
+    const driftedFrame: SnakeRenderFrame = {
+      ...frame,
+      segments: driftedSegments,
+      previousSegments: driftedSegments,
+      stepId: 3,
+    };
+
+    const impossibleRoute = {
+      ...heuristicRoutes[0]!,
+      directions: ['left', 'up'] as const,
+      path: [
+        { x: 4, y: 9 },
+        { x: 4, y: 8 },
+      ],
+    };
+
+    expect(reanchorSnakeRoute(driftedFrame, impossibleRoute, { allowReplan: false })).toBeNull();
+    expect(reanchorSnakeRoute(driftedFrame, impossibleRoute)).not.toBeNull();
+  });
 });

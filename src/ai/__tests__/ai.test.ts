@@ -297,6 +297,48 @@ describe('generateCandidateMoves', () => {
       expect(lockEvent.piece).toBe(holdMove.piece);
     }
   });
+
+  it('returns all unranked shuffled candidates with sequential ids in blind mode', () => {
+    let state = 42;
+    const lcgRng = (): number => {
+      state = (state * 1664525 + 1013904223) >>> 0;
+      return state / 0x100000000;
+    };
+
+    const context = makeContext({
+      active: { kind: 'T', rotation: 0, x: 3, y: 0 },
+      hold: null,
+      holdLocked: false,
+      nextQueue: ['I', 'O', 'L'],
+    });
+
+    const heuristicCandidates = generateCandidateMoves(context);
+    const blindCandidates = generateCandidateMoves(context, { mode: 'blind', rng: lcgRng });
+
+    expect(blindCandidates.length).toBeGreaterThan(24);
+    expect(blindCandidates.length).toBeGreaterThanOrEqual(heuristicCandidates.length);
+    expect(blindCandidates.map((c) => c.id)).toEqual(
+      Array.from({ length: blindCandidates.length }, (_, idx) => idx + 1),
+    );
+
+    const keyOf = (c: CandidateMove): string =>
+      `${c.useHold ? '1' : '0'}|${c.piece}|${c.rotation}|${c.targetX}`;
+    const blindKeys = new Set(blindCandidates.map(keyOf));
+    for (const candidate of heuristicCandidates) {
+      expect(blindKeys.has(keyOf(candidate))).toBe(true);
+    }
+
+    let hasAscendingScorePair = false;
+    for (let index = 1; index < blindCandidates.length; index += 1) {
+      const prev = blindCandidates[index - 1];
+      const curr = blindCandidates[index];
+      if (prev !== undefined && curr !== undefined && curr.heuristicScore > prev.heuristicScore) {
+        hasAscendingScorePair = true;
+        break;
+      }
+    }
+    expect(hasAscendingScorePair).toBe(true);
+  });
 });
 
 describe('buildActionPlan', () => {

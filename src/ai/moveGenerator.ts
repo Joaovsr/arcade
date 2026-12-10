@@ -358,7 +358,29 @@ function selectDiverseTopCandidates(sorted: readonly RawCandidate[]): RawCandida
   return [...selected].sort(compareRawCandidates);
 }
 
-export function generateCandidateMoves(context: AiBoardContext): CandidateMove[] {
+export interface CandidateGenerationOptions {
+  readonly mode?: 'heuristic' | 'blind';
+  readonly rng?: () => number;
+}
+
+function shuffleInPlace<T>(items: T[], rng: () => number): void {
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const raw = rng();
+    const clamped = Number.isFinite(raw) ? Math.min(0.999999999, Math.max(0, raw)) : 0;
+    const j = Math.floor(clamped * (i + 1));
+    const left = items[i];
+    const right = items[j];
+    if (left !== undefined && right !== undefined) {
+      items[i] = right;
+      items[j] = left;
+    }
+  }
+}
+
+export function generateCandidateMoves(
+  context: AiBoardContext,
+  options: CandidateGenerationOptions = {},
+): CandidateMove[] {
   const holesBefore = measureBoard(context.grid).totalHoles;
   const allCandidates: RawCandidate[] = generateForPiece(
     context.grid,
@@ -372,6 +394,14 @@ export function generateCandidateMoves(context: AiBoardContext): CandidateMove[]
     if (swapPiece !== context.active.kind) {
       allCandidates.push(...generateForPiece(context.grid, swapPiece, true, holesBefore));
     }
+  }
+
+  if (options.mode === 'blind') {
+    shuffleInPlace(allCandidates, options.rng ?? Math.random);
+    return allCandidates.map((candidate, index) => ({
+      id: index + 1,
+      ...candidate,
+    }));
   }
 
   allCandidates.sort(compareRawCandidates);

@@ -52,10 +52,10 @@ const DIRECTION_ARROWS: Readonly<Record<SnakeDirection, string>> = {
 };
 
 const SNAKE_SYSTEM_GUIDE = [
-  'You are an expert real-time Snake AI on an 18x18 grid.',
-  'Each option is a complete multi-step route sequence (not a single step).',
-  'Choose the strongest route moveId: prefer routes that eat the apple while preserving tail reachability (cauda=sim) and high post-route free space.',
-  'If eating the apple traps the snake (cauda=não and low space), pick a tail-chase or open-space route instead.',
+  'You are an expert real-time Snake AI on an 18x18 grid (x=0..17 left-to-right, y=0..17 top-to-bottom).',
+  'Board legend: H = head, o = body, T = tail, * = apple, . = empty.',
+  'Each option is a complete multi-step route sequence written as compressed directional runs starting from the head (e.g., "3→ 2↓"); a route reaching the apple stops there and grows the snake by 1.',
+  'Simulate the candidate routes on the board yourself and choose the moveId that collects the apple without trapping the snake afterwards.',
 ].join(' ');
 
 const SNAKE_DANGER_INSTRUCTION =
@@ -615,7 +615,7 @@ export class SnakeAiController {
         const nextDir = this.plannedDirections.shift();
         this.plannedPath.shift();
         if (nextDir !== undefined) {
-          if (isImmediateMoveSafe(frame, nextDir)) {
+          if (!this.isAssisted() || isImmediateMoveSafe(frame, nextDir)) {
             this.engine.setDirection(nextDir);
             this.pendingStepFromId = frame.stepId;
             this.syncTargetFromPlannedQueue(nextDir, frame);
@@ -635,6 +635,7 @@ export class SnakeAiController {
           this.singleRouteActive = false;
         }
         if (
+          this.isAssisted() &&
           this.activeTurn !== null &&
           this.config.realTimeGravity &&
           !this.singleRouteMode
@@ -776,6 +777,10 @@ export class SnakeAiController {
     this.onTargetChange?.(target);
   }
 
+  private isAssisted(): boolean {
+    return this.config.provider === 'local';
+  }
+
   private syncAutoStepPause(): void {
     const frame = this.engine.getRenderFrame();
     const isThinking = this.activeTurn !== null && this.activeTurn.appliedRoute === null;
@@ -787,7 +792,11 @@ export class SnakeAiController {
   }
 
   private startRouteTurn(frame: SnakeRenderFrame): void {
-    const routes = planSnakeRoutes(frame);
+    const provider = this.config.provider;
+    const routes = planSnakeRoutes(
+      frame,
+      provider === 'local' ? undefined : { mode: 'blind' },
+    );
     if (routes.length === 0) {
       return;
     }
@@ -796,7 +805,6 @@ export class SnakeAiController {
     const logId = this.nextLogId;
     this.nextLogId += 1;
     const startedAt = performance.now();
-    const provider = this.config.provider;
     const modelLabel =
       provider === 'decisions'
         ? DECISIONS_MODEL
@@ -887,8 +895,8 @@ export class SnakeAiController {
 
     const genericOptions: GenericAiOption[] = routes.map((route) => ({
       id: route.id,
-      label: route.label,
-      description: route.description,
+      label: `Rota ${route.id} (${route.steps}p)`,
+      description: `seq=${route.sequenceCompact}`,
       dangerHint: route.isSafe ? (route.postCanReachTail ? 0.1 : 0.65) : 0.98,
     }));
 
@@ -928,7 +936,9 @@ export class SnakeAiController {
       return;
     }
 
-    const anchored = reanchorSnakeRoute(liveFrame, chosen);
+    const anchored = reanchorSnakeRoute(liveFrame, chosen, {
+      allowReplan: this.isAssisted(),
+    });
     if (anchored === null || anchored.directions.length === 0) {
       this.handleStaleTurn(turn, 'Rota expirou durante o movimento em tempo real');
       return;

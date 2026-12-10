@@ -712,7 +712,11 @@ export class AiController {
       lines: hud.stats.lines,
     };
 
-    const candidates = generateCandidateMoves(context);
+    const provider = this.config.provider;
+    const candidates = generateCandidateMoves(
+      context,
+      provider === 'local' ? undefined : { mode: 'blind' },
+    );
     if (candidates.length === 0) {
       return;
     }
@@ -722,7 +726,6 @@ export class AiController {
     this.nextLogId += 1;
 
     const startedAt = performance.now();
-    const provider = this.config.provider;
     const modelLabel =
       provider === 'decisions'
         ? DECISIONS_MODEL

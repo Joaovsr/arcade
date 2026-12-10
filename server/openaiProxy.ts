@@ -29,18 +29,21 @@ const DECISIONS_CACHE_KEY = 'tetris-decisions-v1';
 const MAX_BODY_BYTES = 128 * 1024;
 const MAX_OUTPUT_TOKENS = 180;
 
+const TETRIS_SYSTEM_CORE = [
+  'Você é um jogador especialista de Tetris em tempo real.',
+  'Cada candidato é uma posição final legal com as células rRcC que vai ocupar no tabuleiro (linhas 00-19, colunas 0-9).',
+  'Analise o tabuleiro você mesmo e escolha o moveId mais forte.',
+  'Priorize evitar criar novos buracos, manter a pilha baixa e plana e limpar linhas (especialmente Tetris de 4 linhas quando seguro).',
+].join(' ');
+
 const DECISIONS_DEVELOPER_GUIDE = [
   'You are an expert real-time Tetris decision engine evaluating candidate final placements.',
-  'Always prefer placements that avoid creating new holes (holesDelta <= 0), keep stack height and surface bumpiness low, preserve a clean side well for Tetris clears when safe, and clear lines promptly when height rises.',
+  'Each candidate lists a legal final placement and the board cells (rRcC) it will occupy.',
+  'Analyze the board yourself: prefer placements that avoid creating new holes, keep stack height and surface bumpiness low, preserve a clean side well for Tetris clears when safe, and clear lines promptly when height rises.',
   'Use Hold when the swapped piece produces a significantly cleaner surface or clears lines without trapping holes.',
 ].join(' ');
 
-const SYSTEM_INSTRUCTIONS = [
-  'Você é um jogador especialista de Tetris em tempo real.',
-  'Escolha o moveId mais forte da lista de candidatos.',
-  'Priorize: evitar criar novos buracos (holesΔ <= 0), manter a pilha baixa e plana (maxH e bump baixos) e limpar linhas (especialmente Tetris de 4 linhas quando seguro).',
-  'Escreva reason em português conciso com no máximo 14 palavras.',
-].join(' ');
+const SYSTEM_INSTRUCTIONS = `${TETRIS_SYSTEM_CORE} Escreva reason em português conciso com no máximo 14 palavras.`;
 
 const DECISION_RESPONSE_SCHEMA = {
   type: 'object',
@@ -308,7 +311,23 @@ function sanitizeErrorMessage(message: string): string {
   return message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]');
 }
 
-function formatCompactInput(body: AiDecideRequest): string {
+export function formatPlacementCells(move: CandidateMove): string {
+  return getPieceCells(move.piece, move.rotation)
+    .map((cell) => ({
+      row: move.landingY + cell.y,
+      col: move.targetX + cell.x,
+    }))
+    .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col))
+    .map((pt) => `r${pt.row}c${pt.col}`)
+    .join(' ');
+}
+
+export function formatTetrisCandidateLine(move: CandidateMove): string {
+  const actionLabel = move.useHold ? `HOLD→${move.piece}` : move.piece;
+  return `${move.id}: ${actionLabel} rot=${move.rotation} cells=${formatPlacementCells(move)}`;
+}
+
+export function formatCompactInput(body: AiDecideRequest): string {
   const holdText =
     body.hold === null
       ? body.holdLocked
@@ -317,22 +336,30 @@ function formatCompactInput(body: AiDecideRequest): string {
       : `${body.hold} (${body.holdLocked ? 'locked' : 'free'})`;
   const nextText = body.nextQueue.join(', ');
 
-  const candidateRows = body.candidates.map((move) => {
-    const holdFlag = move.useHold ? '1' : '0';
-    const holesDelta = move.holesDelta > 0 ? `+${move.holesDelta}` : `${move.holesDelta}`;
-    const score = move.heuristicScore.toFixed(1);
-    return `${move.id}|${holdFlag}|${move.rotation}|${move.targetX}|${move.linesCleared}|${holesDelta}|${move.maxHeight}|${move.bumpiness}|${score}`;
-  });
+  const candidateRows = body.candidates.map(formatTetrisCandidateLine);
 
   return [
     `Turn: ${body.turn} | Piece: ${body.piece} | Hold: ${holdText} | Next: ${nextText}`,
     `Level: ${body.level} | Score: ${body.score} | Lines: ${body.lines}`,
     '',
-    'Board:',
+    'Board (linhas 00=topo..19=fundo, colunas 0-9 esquerda→direita, # = ocupado):',
     body.boardAscii,
     '',
-    'Candidates (id|hold|rot|col|clear|holesΔ|maxH|bump|hScore):',
+    'Candidatos (posições finais legais, ordem aleatória):',
     ...candidateRows,
+  ].join('\n');
+}
+
+export function buildLmStudioTetrisPrompt(body: AiDecideRequest): string {
+  const nonEmptyRows = body.boardAscii
+    .split('\n')
+    .filter((row) => row.includes('#'));
+  const compactBoard = nonEmptyRows.length > 0 ? nonEmptyRows.join('\n') : '(vazio)';
+  return [
+    `Turno ${body.turn} | Peça: ${body.piece} | Hold: ${body.hold ?? 'vazio'} | Próx: ${body.nextQueue.join(',')}`,
+    `Linhas ocupadas (00=topo..19=fundo, colunas 0-9):\n${compactBoard}`,
+    'Candidatos (posições finais legais, ordem aleatória):',
+    ...body.candidates.map(formatTetrisCandidateLine),
   ].join('\n');
 }
 
@@ -999,7 +1026,7 @@ async function handleGenericDecisionsApiRequest(
       optionById.set(opt.id, opt);
     }
 
-    let chosenOption: GenericAiOption = firstOption;
+    let chosenOption: GenericAiOption | null = null;
     let confidence = 0;
     let topProbabilities: AiMoveProbability[] = [];
     let goal: AiGoal = generic.goals[0]?.value ?? 'stack';
@@ -1040,6 +1067,13 @@ async function handleGenericDecisionsApiRequest(
       } else if (answer.type === 'predicate' && answer.name === 'board_danger') {
         dangerProbability = Math.max(0, Math.min(1, answer.probability));
       }
+    }
+
+    if (chosenOption === null) {
+      sendJson(res, 502, {
+        error: 'OpenAI Decisions não retornou uma jogada válida da lista de candidatos',
+      });
+      return;
     }
 
     const metrics: AiDecisionMetrics = {
@@ -1182,7 +1216,7 @@ async function handleDecisionsApiRequest(
         'Pick the strongest legal Tetris placement from the candidates to maximize survival, avoid holes, keep the stack flat, and clear lines.',
       choices: body.candidates.map((move) => ({
         value: `move_${move.id}`,
-        description: `${move.useHold ? 'Hold ' : ''}${move.piece} rot=${move.rotation} col=${getDisplayCol(move)} clear=${move.linesCleared} holesDelta=${move.holesDelta} maxH=${move.maxHeight} bump=${move.bumpiness} h=${move.heuristicScore.toFixed(1)}`,
+        description: `${move.useHold ? 'Hold ' : ''}${move.piece} rot=${move.rotation} cells=${formatPlacementCells(move)}`,
       })),
     },
     {
@@ -1241,10 +1275,10 @@ async function handleDecisionsApiRequest(
       candidateById.set(candidate.id, candidate);
     }
 
-    let chosenMove: CandidateMove = firstCandidate;
+    let chosenMove: CandidateMove | null = null;
     let confidence = 0;
     let topProbabilities: AiMoveProbability[] = [];
-    let goal: AiGoal = firstCandidate.linesCleared > 0 ? 'clear' : 'stack';
+    let goal: AiGoal | null = null;
     let dangerProbability: number | null = null;
 
     for (const answer of response.answers) {
@@ -1284,6 +1318,15 @@ async function handleDecisionsApiRequest(
       }
     }
 
+    if (chosenMove === null) {
+      sendJson(res, 502, {
+        error: 'OpenAI Decisions não retornou uma jogada válida da lista de candidatos',
+      });
+      return;
+    }
+
+    const finalGoal: AiGoal = goal ?? (chosenMove.linesCleared > 0 ? 'clear' : 'stack');
+
     const metrics: AiDecisionMetrics = {
       confidence,
       dangerProbability,
@@ -1295,7 +1338,7 @@ async function handleDecisionsApiRequest(
       model: response.model,
       decision: {
         moveId: chosenMove.id,
-        goal,
+        goal: finalGoal,
         reason: buildDecisionsSummaryReason(chosenMove, confidence, dangerProbability),
       },
       metrics,
@@ -1446,11 +1489,7 @@ async function handleLmStudioDecideRequest(
   const lmInstructions =
     genericBody !== null
       ? `${genericBody.systemGuide} Responda APENAS JSON válido: {"moveId": <int>, "goal": "clear"|"stack"|"setup_tetris"|"survive", "reason": "<até 10 palavras em português>"}.`
-      : [
-          'Você é um jogador especialista de Tetris em tempo real.',
-          'Escolha o moveId mais forte da lista (prefira maior h, holesΔ <= 0, clear alto e maxH baixo).',
-          'Responda APENAS JSON válido: {"moveId": <int>, "goal": "clear"|"stack"|"setup_tetris"|"survive", "reason": "<até 10 palavras em português>"}.',
-        ].join(' ');
+      : `${TETRIS_SYSTEM_CORE} Responda APENAS JSON válido: {"moveId": <int>, "goal": "clear"|"stack"|"setup_tetris"|"survive", "reason": "<até 10 palavras em português>"}.`;
 
   const lmEffort =
     requestedEffort === 'minimal'
@@ -1465,27 +1504,10 @@ async function handleLmStudioDecideRequest(
         ? 1024
         : 1600;
 
-  let lmUserPrompt: string;
-  if (genericBody !== null) {
-    lmUserPrompt = formatGenericPromptInput(genericBody);
-  } else {
-    const tetrisBody = body!;
-    const topCandidates = tetrisBody.candidates.slice(0, 8);
-    const nonEmptyRows = tetrisBody.boardAscii
-      .split('\n')
-      .filter((row) => row.includes('#'));
-    const compactBoard = nonEmptyRows.length > 0 ? nonEmptyRows.join('\n') : '(vazio)';
-    lmUserPrompt = [
-      `Turno ${tetrisBody.turn} | Peça: ${tetrisBody.piece} | Hold: ${tetrisBody.hold ?? 'vazio'} | Próx: ${tetrisBody.nextQueue.join(',')}`,
-      `Linhas ocupadas:\n${compactBoard}`,
-      'Opções (escolha o melhor moveId):',
-      ...topCandidates.map((move) => {
-        const actionLabel = move.useHold ? `HOLD->${move.piece}` : move.piece;
-        const holesDelta = move.holesDelta > 0 ? `+${move.holesDelta}` : `${move.holesDelta}`;
-        return `${move.id}: ${actionLabel} col=${getDisplayCol(move)} rot=${move.rotation} clear=${move.linesCleared} holesΔ=${holesDelta} maxH=${move.maxHeight} h=${move.heuristicScore.toFixed(1)}`;
-      }),
-    ].join('\n');
-  }
+  const lmUserPrompt =
+    genericBody !== null
+      ? formatGenericPromptInput(genericBody)
+      : buildLmStudioTetrisPrompt(body!);
 
   const buildPayload = (withSchema: boolean, withEffort: boolean): Record<string, unknown> => {
     const base: Record<string, unknown> = {
