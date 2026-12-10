@@ -142,7 +142,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   model: 'gpt-6.1-terra',
   lmStudioUrl: DEFAULT_LM_STUDIO_URL,
   lmStudioModel: DEFAULT_LM_STUDIO_MODEL,
-  reasoningEffort: 'minimal',
+  reasoningEffort: 'low',
   realTimeGravity: true,
   stepIntervalMs: 55,
 };

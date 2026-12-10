@@ -896,7 +896,7 @@ export class SnakeAiController {
     const genericOptions: GenericAiOption[] = routes.map((route) => ({
       id: route.id,
       label: `Rota ${route.id} (${route.steps}p)`,
-      description: `seq=${route.sequenceCompact}`,
+      description: `seq=${route.sequenceCompact} end=(${route.targetCell.x},${route.targetCell.y})`,
       dangerHint: route.isSafe ? (route.postCanReachTail ? 0.1 : 0.65) : 0.98,
     }));
 

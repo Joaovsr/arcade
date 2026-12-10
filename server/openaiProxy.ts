@@ -25,22 +25,23 @@ import { PIECE_KINDS, type PieceKind, type Rotation } from '../src/engine/types'
 
 const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
 const DEFAULT_OPENAI_MODEL = 'gpt-6.1-terra';
-const DECISIONS_CACHE_KEY = 'tetris-decisions-v1';
+const DECISIONS_CACHE_KEY = 'tetris-decisions-v2';
 const MAX_BODY_BYTES = 128 * 1024;
-const MAX_OUTPUT_TOKENS = 180;
+const BOARD_ROWS = 20;
+const BOARD_COLS = 10;
 
 const TETRIS_SYSTEM_CORE = [
   'Você é um jogador especialista de Tetris em tempo real.',
-  'Cada candidato é uma posição final legal com as células rRcC que vai ocupar no tabuleiro (linhas 00-19, colunas 0-9).',
-  'Analise o tabuleiro você mesmo e escolha o moveId mais forte.',
-  'Priorize evitar criar novos buracos, manter a pilha baixa e plana e limpar linhas (especialmente Tetris de 4 linhas quando seguro).',
+  'Os candidatos estão em ordem aleatória (sem ranking nem nota) e mostram a prévia geométrica de cada posição legal: peça/Hold, rotação, colunas (cols), linha mais alta ocupada (topo, quanto maior o número mais baixo no tabuleiro), contato inferior (encaixe=rente significa apoio total sem vazios sob a peça; sob_vazio=N(...) lista células vazias presas diretamente sob a peça), linhas completadas (completa=NL(...)) e contorno local resultante após a queda (perfil: vizinho_esq [colunas_tocadas] vizinho_dir).',
+  'Antes de escolher moveId, escreva em analysis (1-2 frases curtas, máx. 35 palavras) uma comparação objetiva entre 2-3 candidatos fortes citando encaixe, completa, perfil e topo.',
+  'Priorize fortemente encaixe=rente (evite sob_vazio), mantenha o perfil local baixo e plano, preserve um poço lateral (c0 ou c9) quando seguro, limpe linhas (especialmente 2-4L ou quando a pilha subir) e use Hold quando a peça trocada der encaixe visivelmente mais limpo.',
 ].join(' ');
 
 const DECISIONS_DEVELOPER_GUIDE = [
-  'You are an expert real-time Tetris decision engine evaluating candidate final placements.',
-  'Each candidate lists a legal final placement and the board cells (rRcC) it will occupy.',
-  'Analyze the board yourself: prefer placements that avoid creating new holes, keep stack height and surface bumpiness low, preserve a clean side well for Tetris clears when safe, and clear lines promptly when height rises.',
-  'Use Hold when the swapped piece produces a significantly cleaner surface or clears lines without trapping holes.',
+  'You are an expert real-time Tetris decision engine evaluating shuffled legal placements.',
+  'The user message shows the board (rows 00=top..19=bottom, cols 0..9 left-to-right), column heights (Contorno), nearly full rows, and existing covered empty cells.',
+  'Each choice gives a neutral geometric placement preview (random order, no pre-ranking): piece/Hold, rotation, column span (cols), highest landed row (topo, higher number means lower on the board), underside contact (encaixe=rente means flush with zero empty cells trapped underneath; sob_vazio=N(...) lists empty cells trapped directly under the piece), completed rows if any (completa=NL(...)), and the resulting local column heights around the placement (perfil: left [touched cols] right).',
+  'Strongly prefer encaixe=rente over sob_vazio, prefer placements that keep the local perfil flat and low, clear lines promptly when the stack rises or when 2-4 lines clear cleanly (especially 4L Tetris), keep a clean side well on c0 or c9 when safe, and use Hold when the swapped piece gives a visibly cleaner flush fit or line clear.',
 ].join(' ');
 
 const SYSTEM_INSTRUCTIONS = `${TETRIS_SYSTEM_CORE} Escreva reason em português conciso com no máximo 14 palavras.`;
@@ -48,16 +49,27 @@ const SYSTEM_INSTRUCTIONS = `${TETRIS_SYSTEM_CORE} Escreva reason em português 
 const DECISION_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
-    moveId: { type: 'integer' },
+    analysis: { type: 'string' },
     goal: {
       type: 'string',
       enum: ['clear', 'stack', 'setup_tetris', 'survive'],
     },
+    moveId: { type: 'integer' },
     reason: { type: 'string' },
   },
-  required: ['moveId', 'goal', 'reason'],
+  required: ['analysis', 'goal', 'moveId', 'reason'],
   additionalProperties: false,
 } as const;
+
+function getResponsesMaxOutputTokens(effort: AiReasoningEffort): number {
+  if (effort === 'medium') {
+    return 1800;
+  }
+  if (effort === 'low') {
+    return 950;
+  }
+  return 360;
+}
 
 class PayloadTooLargeError extends Error {
   constructor() {
@@ -311,6 +323,73 @@ function sanitizeErrorMessage(message: string): string {
   return message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]');
 }
 
+function padRowIndex(row: number): string {
+  return row >= 0 ? String(row).padStart(2, '0') : String(row);
+}
+
+function parseBoardAsciiGrid(boardAscii: string): boolean[][] {
+  const grid: boolean[][] = Array.from({ length: BOARD_ROWS }, () =>
+    Array.from<boolean>({ length: BOARD_COLS }).fill(false),
+  );
+  const lines = boardAscii.split('\n');
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    const line = lines[lineIdx];
+    if (line === undefined) {
+      continue;
+    }
+    const colonIdx = line.indexOf(':');
+    let rowIdx = lineIdx;
+    let cellsStr = line.trim();
+    if (colonIdx !== -1) {
+      const parsedRow = Number.parseInt(line.slice(0, colonIdx).trim(), 10);
+      if (Number.isInteger(parsedRow)) {
+        rowIdx = parsedRow;
+      }
+      cellsStr = line.slice(colonIdx + 1).replace(/\s+/g, '');
+    }
+    if (rowIdx < 0 || rowIdx >= BOARD_ROWS) {
+      continue;
+    }
+    const row = grid[rowIdx];
+    if (row === undefined) {
+      continue;
+    }
+    for (let col = 0; col < BOARD_COLS && col < cellsStr.length; col += 1) {
+      row[col] = cellsStr[col] === '#';
+    }
+  }
+  return grid;
+}
+
+function computeBoardColumnHeights(grid: readonly (readonly boolean[])[]): number[] {
+  const heights: number[] = Array.from<number>({ length: BOARD_COLS }).fill(0);
+  for (let col = 0; col < BOARD_COLS; col += 1) {
+    for (let row = 0; row < BOARD_ROWS; row += 1) {
+      if (grid[row]?.[col] === true) {
+        heights[col] = BOARD_ROWS - row;
+        break;
+      }
+    }
+  }
+  return heights;
+}
+
+function findCoveredEmptyCells(grid: readonly (readonly boolean[])[]): string[] {
+  const covered: { readonly row: number; readonly col: number }[] = [];
+  for (let col = 0; col < BOARD_COLS; col += 1) {
+    let seenBlock = false;
+    for (let row = 0; row < BOARD_ROWS; row += 1) {
+      if (grid[row]?.[col] === true) {
+        seenBlock = true;
+      } else if (seenBlock) {
+        covered.push({ row, col });
+      }
+    }
+  }
+  covered.sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col));
+  return covered.map((pt) => `r${padRowIndex(pt.row)}c${pt.col}`);
+}
+
 export function formatPlacementCells(move: CandidateMove): string {
   return getPieceCells(move.piece, move.rotation)
     .map((cell) => ({
@@ -322,12 +401,124 @@ export function formatPlacementCells(move: CandidateMove): string {
     .join(' ');
 }
 
-export function formatTetrisCandidateLine(move: CandidateMove): string {
+function formatTetrisCandidateDetails(
+  move: CandidateMove,
+  grid: readonly (readonly boolean[])[],
+): string {
+  const actionLabel = move.useHold ? `HOLD→${move.piece}` : move.piece;
+  const placedCells = getPieceCells(move.piece, move.rotation)
+    .map((cell) => ({
+      row: move.landingY + cell.y,
+      col: move.targetX + cell.x,
+    }))
+    .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.col - b.col));
+
+  let minCol = BOARD_COLS - 1;
+  let maxCol = 0;
+  let topRow = BOARD_ROWS - 1;
+  for (const pt of placedCells) {
+    if (pt.col < minCol) minCol = pt.col;
+    if (pt.col > maxCol) maxCol = pt.col;
+    if (pt.row < topRow) topRow = pt.row;
+  }
+
+  const overlaid: boolean[][] = grid.map((row) => [...row]);
+  for (const pt of placedCells) {
+    if (pt.row >= 0 && pt.row < BOARD_ROWS && pt.col >= 0 && pt.col < BOARD_COLS) {
+      const targetRow = overlaid[pt.row];
+      if (targetRow !== undefined) {
+        targetRow[pt.col] = true;
+      }
+    }
+  }
+
+  const completedRows: number[] = [];
+  for (let row = 0; row < BOARD_ROWS; row += 1) {
+    const currentRow = overlaid[row];
+    if (currentRow !== undefined && currentRow.every((cell) => cell)) {
+      completedRows.push(row);
+    }
+  }
+  const completedSet = new Set<number>(completedRows);
+
+  const lowestSurvivingRowByCol = new Map<number, number>();
+  for (const pt of placedCells) {
+    if (completedSet.has(pt.row)) {
+      continue;
+    }
+    const existing = lowestSurvivingRowByCol.get(pt.col);
+    if (existing === undefined || pt.row > existing) {
+      lowestSurvivingRowByCol.set(pt.col, pt.row);
+    }
+  }
+
+  const emptyBelow: string[] = [];
+  for (let col = minCol; col <= maxCol; col += 1) {
+    const bottomRow = lowestSurvivingRowByCol.get(col);
+    if (bottomRow === undefined) {
+      continue;
+    }
+    for (let row = Math.max(0, bottomRow + 1); row < BOARD_ROWS; row += 1) {
+      if (completedSet.has(row)) {
+        continue;
+      }
+      if (grid[row]?.[col] === true) {
+        break;
+      }
+      emptyBelow.push(`r${padRowIndex(row)}c${col}`);
+    }
+  }
+
+  const remainingRows = overlaid.filter((_, rowIdx) => !completedSet.has(rowIdx));
+  const emptyPrefix: boolean[][] = Array.from({ length: completedRows.length }, () =>
+    Array.from<boolean>({ length: BOARD_COLS }).fill(false),
+  );
+  const postGrid = [...emptyPrefix, ...remainingRows];
+  const postHeights = computeBoardColumnHeights(postGrid);
+
+  const profileParts: string[] = [];
+  if (minCol > 0) {
+    profileParts.push(`c${minCol - 1}=${postHeights[minCol - 1] ?? 0}`);
+  }
+  const touchedParts: string[] = [];
+  for (let col = minCol; col <= maxCol; col += 1) {
+    touchedParts.push(`c${col}=${postHeights[col] ?? 0}`);
+  }
+  profileParts.push(`[${touchedParts.join(' ')}]`);
+  if (maxCol < BOARD_COLS - 1) {
+    profileParts.push(`c${maxCol + 1}=${postHeights[maxCol + 1] ?? 0}`);
+  }
+
+  const spanText = minCol === maxCol ? `c${minCol}` : `c${minCol}-c${maxCol}`;
+  const contactText =
+    emptyBelow.length === 0
+      ? 'encaixe=rente'
+      : `sob_vazio=${emptyBelow.length}(${emptyBelow.slice(0, 3).join(',')}${emptyBelow.length > 3 ? ',…' : ''})`;
+  const clearText =
+    completedRows.length > 0
+      ? ` | completa=${completedRows.length}L(${completedRows.map((r) => `r${padRowIndex(r)}`).join(',')})`
+      : '';
+  const cellsText = placedCells.map((pt) => `r${pt.row}c${pt.col}`).join(' ');
+
+  return `${actionLabel} rot=${move.rotation} cols=${spanText} topo=r${padRowIndex(topRow)} | ${contactText}${clearText} | perfil=${profileParts.join(' ')} | cells=${cellsText}`;
+}
+
+export function formatTetrisCandidateLine(
+  move: CandidateMove,
+  grid?: readonly (readonly boolean[])[],
+): string {
+  if (grid !== undefined) {
+    return `${move.id}: ${formatTetrisCandidateDetails(move, grid)}`;
+  }
   const actionLabel = move.useHold ? `HOLD→${move.piece}` : move.piece;
   return `${move.id}: ${actionLabel} rot=${move.rotation} cells=${formatPlacementCells(move)}`;
 }
 
-export function formatCompactInput(body: AiDecideRequest): string {
+export function formatTetrisBoardOverview(
+  body: AiDecideRequest,
+  grid?: readonly (readonly boolean[])[],
+): string {
+  const parsedGrid = grid ?? parseBoardAsciiGrid(body.boardAscii);
   const holdText =
     body.hold === null
       ? body.holdLocked
@@ -336,14 +527,76 @@ export function formatCompactInput(body: AiDecideRequest): string {
       : `${body.hold} (${body.holdLocked ? 'locked' : 'free'})`;
   const nextText = body.nextQueue.join(', ');
 
-  const candidateRows = body.candidates.map(formatTetrisCandidateLine);
+  const heights = computeBoardColumnHeights(parsedGrid);
+  const contourText = heights.map((h, col) => `c${col}=${h}`).join(' ');
 
-  return [
+  let topOccupiedRow = -1;
+  const nearFullRows: string[] = [];
+  for (let row = 0; row < BOARD_ROWS; row += 1) {
+    const currentRow = parsedGrid[row];
+    if (currentRow === undefined) {
+      continue;
+    }
+    let filled = 0;
+    const missingCols: string[] = [];
+    for (let col = 0; col < BOARD_COLS; col += 1) {
+      if (currentRow[col] === true) {
+        filled += 1;
+      } else {
+        missingCols.push(`c${col}`);
+      }
+    }
+    if (filled > 0 && topOccupiedRow === -1) {
+      topOccupiedRow = row;
+    }
+    if (filled >= 7 && filled < BOARD_COLS) {
+      nearFullRows.push(`r${padRowIndex(row)}(${filled}/10 falta ${missingCols.join(',')})`);
+    }
+  }
+
+  const coveredEmpty = findCoveredEmptyCells(parsedGrid);
+  const coveredText =
+    coveredEmpty.length === 0
+      ? 'nenhum'
+      : `${coveredEmpty.slice(0, 8).join(', ')}${coveredEmpty.length > 8 ? ` (+${coveredEmpty.length - 8})` : ''}`;
+
+  const startRow = topOccupiedRow === -1 ? 16 : Math.max(0, topOccupiedRow - 3);
+  const ruler = '    0 1 2 3 4 5 6 7 8 9';
+  const boardLines: string[] = [ruler];
+  for (let row = startRow; row < BOARD_ROWS; row += 1) {
+    const currentRow = parsedGrid[row];
+    const rowCells =
+      currentRow !== undefined
+        ? currentRow.map((occupied) => (occupied ? '#' : '.')).join(' ')
+        : '. . . . . . . . . .';
+    boardLines.push(`${padRowIndex(row)}: ${rowCells}`);
+  }
+  boardLines.push(ruler);
+
+  const boardHeader =
+    startRow > 0
+      ? `Board (linhas 00..${padRowIndex(startRow - 1)} vazias; 00=topo..19=fundo, colunas 0-9, #=ocupado):`
+      : 'Board (linhas 00=topo..19=fundo, colunas 0-9, #=ocupado):';
+
+  const summaryLines = [
     `Turn: ${body.turn} | Piece: ${body.piece} | Hold: ${holdText} | Next: ${nextText}`,
     `Level: ${body.level} | Score: ${body.score} | Lines: ${body.lines}`,
-    '',
-    'Board (linhas 00=topo..19=fundo, colunas 0-9 esquerda→direita, # = ocupado):',
-    body.boardAscii,
+    `Contorno (alturas c0..c9): ${contourText}`,
+    `Vazios sob blocos atuais: ${coveredText}`,
+  ];
+  if (nearFullRows.length > 0) {
+    summaryLines.push(`Linhas quase cheias: ${nearFullRows.join(' | ')}`);
+  }
+
+  return [...summaryLines, '', boardHeader, ...boardLines].join('\n');
+}
+
+export function formatCompactInput(body: AiDecideRequest): string {
+  const grid = parseBoardAsciiGrid(body.boardAscii);
+  const candidateRows = body.candidates.map((move) => formatTetrisCandidateLine(move, grid));
+
+  return [
+    formatTetrisBoardOverview(body, grid),
     '',
     'Candidatos (posições finais legais, ordem aleatória):',
     ...candidateRows,
@@ -351,15 +604,12 @@ export function formatCompactInput(body: AiDecideRequest): string {
 }
 
 export function buildLmStudioTetrisPrompt(body: AiDecideRequest): string {
-  const nonEmptyRows = body.boardAscii
-    .split('\n')
-    .filter((row) => row.includes('#'));
-  const compactBoard = nonEmptyRows.length > 0 ? nonEmptyRows.join('\n') : '(vazio)';
+  const grid = parseBoardAsciiGrid(body.boardAscii);
   return [
-    `Turno ${body.turn} | Peça: ${body.piece} | Hold: ${body.hold ?? 'vazio'} | Próx: ${body.nextQueue.join(',')}`,
-    `Linhas ocupadas (00=topo..19=fundo, colunas 0-9):\n${compactBoard}`,
+    formatTetrisBoardOverview(body, grid),
+    '',
     'Candidatos (posições finais legais, ordem aleatória):',
-    ...body.candidates.map(formatTetrisCandidateLine),
+    ...body.candidates.map((move) => formatTetrisCandidateLine(move, grid)),
   ].join('\n');
 }
 
@@ -602,7 +852,7 @@ async function handleDecideRequest(
     genericRequest !== null ? genericRequest.reasoningEffort : decideRequest!.reasoningEffort;
   const activeInstructions =
     genericRequest !== null
-      ? `${genericRequest.systemGuide} Escreva reason em português conciso com no máximo 14 palavras.`
+      ? `${genericRequest.systemGuide} Antes de escolher moveId, escreva em analysis (1-2 frases curtas, máx. 35 palavras) uma comparação objetiva entre as melhores opções. Escreva reason em português conciso com no máximo 14 palavras.`
       : SYSTEM_INSTRUCTIONS;
   const activeInput =
     genericRequest !== null
@@ -651,7 +901,7 @@ async function handleDecideRequest(
         schema: DECISION_RESPONSE_SCHEMA,
       },
     },
-    max_output_tokens: MAX_OUTPUT_TOKENS,
+    max_output_tokens: getResponsesMaxOutputTokens(activeEffort),
     stream: true,
   };
 
@@ -1208,15 +1458,16 @@ async function handleDecisionsApiRequest(
     }
   });
 
+  const parsedGrid = parseBoardAsciiGrid(body.boardAscii);
   const questions: DecisionCreateParams['questions'] = [
     {
       type: 'choice',
       name: 'best_move',
       instructions:
-        'Pick the strongest legal Tetris placement from the candidates to maximize survival, avoid holes, keep the stack flat, and clear lines.',
+        'Pick the strongest legal Tetris placement from the shuffled choices using the board overview and each geometric placement preview (prefer encaixe=rente, flat/low perfil, clean line clears, and safe side wells).',
       choices: body.candidates.map((move) => ({
         value: `move_${move.id}`,
-        description: `${move.useHold ? 'Hold ' : ''}${move.piece} rot=${move.rotation} cells=${formatPlacementCells(move)}`,
+        description: formatTetrisCandidateDetails(move, parsedGrid),
       })),
     },
     {
@@ -1258,7 +1509,7 @@ async function handleDecisionsApiRequest(
           },
           {
             role: 'user',
-            content: formatCompactInput(body),
+            content: formatTetrisBoardOverview(body, parsedGrid),
           },
         ],
         questions,
@@ -1488,8 +1739,8 @@ async function handleLmStudioDecideRequest(
 
   const lmInstructions =
     genericBody !== null
-      ? `${genericBody.systemGuide} Responda APENAS JSON válido: {"moveId": <int>, "goal": "clear"|"stack"|"setup_tetris"|"survive", "reason": "<até 10 palavras em português>"}.`
-      : `${TETRIS_SYSTEM_CORE} Responda APENAS JSON válido: {"moveId": <int>, "goal": "clear"|"stack"|"setup_tetris"|"survive", "reason": "<até 10 palavras em português>"}.`;
+      ? `${genericBody.systemGuide} Responda APENAS JSON válido: {"analysis": "<comparação curta em 1-2 frases>", "goal": "clear"|"stack"|"setup_tetris"|"survive", "moveId": <int>, "reason": "<até 10 palavras em português>"}.`
+      : `${TETRIS_SYSTEM_CORE} Responda APENAS JSON válido: {"analysis": "<comparação curta em 1-2 frases>", "goal": "clear"|"stack"|"setup_tetris"|"survive", "moveId": <int>, "reason": "<até 10 palavras em português>"}.`;
 
   const lmEffort =
     requestedEffort === 'minimal'
@@ -1499,7 +1750,7 @@ async function handleLmStudioDecideRequest(
         : 'medium';
   const lmMaxTokens =
     requestedEffort === 'minimal'
-      ? 110
+      ? 280
       : requestedEffort === 'low'
         ? 1024
         : 1600;
