@@ -145,6 +145,7 @@ export function AiLogPanel({
     serverConfigured,
     lmStudioOnline,
     lmStudioModels,
+    lmStudioModelDetails,
     logs,
     totalTokens,
     avgLatencyMs,
@@ -259,6 +260,33 @@ export function AiLogPanel({
     ? config.lmStudioModel
     : CUSTOM_MODEL_VALUE;
 
+  const lmDetailById = useMemo(() => {
+    const map = new Map<string, { readonly type: string; readonly state: string }>();
+    for (const detail of lmStudioModelDetails) {
+      map.set(detail.id, detail);
+    }
+    return map;
+  }, [lmStudioModelDetails]);
+
+  const formatLmOptionLabel = (modelId: string): string => {
+    const detail = lmDetailById.get(modelId);
+    if (detail === undefined) {
+      return modelId;
+    }
+    const tags: string[] = [];
+    if (detail.type === 'decision') {
+      tags.push('decision');
+    } else if (detail.type === 'llm') {
+      tags.push('llm');
+    }
+    if (detail.state === 'loaded') {
+      tags.push('carregado');
+    } else if (detail.state === 'not-loaded') {
+      tags.push('não carregado');
+    }
+    return tags.length > 0 ? `${modelId} (${tags.join(' · ')})` : modelId;
+  };
+
   return (
     <section className="ai-panel" aria-label="Painel do Agente IA">
       <header className="ai-panel-header">
@@ -362,8 +390,8 @@ export function AiLogPanel({
             {!lmStudioOnline && (
               <div className="ai-setup-banner" role="status">
                 <p className="ai-setup-text">
-                  Inicie o <code>Local Server</code> no LM Studio (porta <code>1234</code>) com{' '}
-                  <code>jebadiah 4b v2</code> carregado e clique em Atualizar.
+                  Inicie o <code>Local Server</code> no LM Studio (porta <code>1234</code>) com um
+                  modelo carregado e clique em Atualizar.
                 </p>
               </div>
             )}
@@ -406,7 +434,7 @@ export function AiLogPanel({
                   >
                     {lmStudioModels.map((modelId) => (
                       <option key={modelId} value={modelId}>
-                        {modelId}
+                        {formatLmOptionLabel(modelId)}
                       </option>
                     ))}
                     {lmSelectValue === CUSTOM_MODEL_VALUE && (

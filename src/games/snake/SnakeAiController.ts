@@ -10,6 +10,7 @@ import {
   type AiRuntimeStatus,
   type AiSnapshot,
   type AiTokenUsage,
+  type LmStudioModelInfo,
 } from '../../ai/types';
 import type { GridPoint } from '../../engine/types';
 import type {
@@ -303,6 +304,7 @@ export class SnakeAiController {
   private serverDefaultModel: string = DEFAULT_AI_CONFIG.model;
   private lmStudioOnline = false;
   private lmStudioModels: readonly string[] = [];
+  private lmStudioModelDetails: readonly LmStudioModelInfo[] = [];
   private snakeTarget: SnakeAiTarget | null = null;
   private logs: AiLogEntry[] = [];
   private totalTokens: AiTokenUsage = { input: 0, output: 0 };
@@ -528,6 +530,7 @@ export class SnakeAiController {
       if (!response.ok || this.disposed) {
         this.lmStudioOnline = false;
         this.lmStudioModels = [];
+        this.lmStudioModelDetails = [];
         this.emitSnapshot(true);
         return;
       }
@@ -544,8 +547,21 @@ export class SnakeAiController {
           }
         }
       }
+      const details: LmStudioModelInfo[] = [];
+      if (Array.isArray(data.modelDetails)) {
+        for (const item of data.modelDetails) {
+          if (isRecord(item) && typeof item.id === 'string' && item.id.trim().length > 0) {
+            details.push({
+              id: item.id.trim(),
+              type: typeof item.type === 'string' ? item.type.trim() : 'unknown',
+              state: typeof item.state === 'string' ? item.state.trim() : 'unknown',
+            });
+          }
+        }
+      }
       this.lmStudioOnline = online;
       this.lmStudioModels = models;
+      this.lmStudioModelDetails = details;
 
       const preferred =
         typeof data.preferredModel === 'string' && data.preferredModel.trim().length > 0
@@ -554,7 +570,7 @@ export class SnakeAiController {
       if (
         online &&
         preferred !== null &&
-        (!this.lmStudioModelExplicitlySet || !models.includes(this.config.lmStudioModel))
+        (!this.lmStudioModelExplicitlySet || this.config.lmStudioModel.trim().length === 0)
       ) {
         this.config = {
           ...this.config,
@@ -566,6 +582,7 @@ export class SnakeAiController {
       if (!this.disposed) {
         this.lmStudioOnline = false;
         this.lmStudioModels = [];
+        this.lmStudioModelDetails = [];
         this.emitSnapshot(true);
       }
     }
@@ -1283,7 +1300,12 @@ export class SnakeAiController {
           ? parsed.text
           : turn.outputJsonText;
       const usage = parseTokenUsage(parsed.usage) ?? turn.usage;
-      this.handleStreamDone(turn, text, usage);
+      const modelOverride =
+        typeof parsed.model === 'string' && parsed.model.trim().length > 0
+          ? parsed.model.trim()
+          : undefined;
+      const metricsOverride = parseDecisionMetrics(parsed.metrics) ?? undefined;
+      this.handleStreamDone(turn, text, usage, modelOverride, metricsOverride);
       return;
     }
 
@@ -1300,6 +1322,8 @@ export class SnakeAiController {
     turn: ActiveSnakeRouteTurn,
     finalText: string,
     usage: AiTokenUsage | null,
+    modelOverride?: string,
+    metricsOverride?: AiDecisionMetrics,
   ): void {
     if (this.disposed || turn.streamCompleted || turn.settled) {
       return;
@@ -1353,10 +1377,12 @@ export class SnakeAiController {
 
     this.updateLogEntry(turn.logId, (entry) => ({
       ...entry,
+      model: modelOverride ?? entry.model,
       status: 'done',
       latencyMs,
       tokens: usage,
       decision: finalDecision,
+      metrics: metricsOverride ?? entry.metrics,
       streamText: finalDecision.reason,
     }));
 
@@ -1484,6 +1510,7 @@ export class SnakeAiController {
       serverDefaultModel: this.serverDefaultModel,
       lmStudioOnline: this.lmStudioOnline,
       lmStudioModels: this.lmStudioModels,
+      lmStudioModelDetails: this.lmStudioModelDetails,
       activeTarget: null,
       logs: this.logs,
       totalTokens: this.totalTokens,

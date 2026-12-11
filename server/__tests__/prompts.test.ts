@@ -9,6 +9,8 @@ import {
   formatPlacementCells,
   formatTetrisBoardOverview,
   formatTetrisCandidateLine,
+  normalizeLmStudioCatalog,
+  pickPreferredLmStudioModel,
 } from '../openaiProxy';
 
 function createEmptyGrid(): BoardGrid {
@@ -150,5 +152,24 @@ describe('LLM prompt sanitization and neutral spatial preview', () => {
       goal: 'clear',
       reason: 'Fecha 4 linhas no poço lateral com I.',
     });
+  });
+
+  it('normalizes LM Studio catalog with loaded models first and does not hardcode jebadiah', () => {
+    const catalog = normalizeLmStudioCatalog({
+      data: [
+        { id: 'jebadiah-4b-v2', type: 'llm', state: 'not-loaded' },
+        { id: 'text-embedding-nomic', type: 'embeddings', state: 'loaded' },
+        { id: 'laya', type: 'decision', state: 'loaded' },
+        { id: 'qwen-7b', type: 'llm', state: 'loaded' },
+      ],
+    });
+
+    expect(catalog.map((m) => m.id)).toEqual([
+      'text-embedding-nomic',
+      'laya',
+      'qwen-7b',
+      'jebadiah-4b-v2',
+    ]);
+    expect(pickPreferredLmStudioModel(catalog, 'jebadiah-4b-v2')).toBe('laya');
   });
 });

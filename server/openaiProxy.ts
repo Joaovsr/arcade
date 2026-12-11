@@ -12,6 +12,7 @@ import {
   type AiMoveProbability,
   type AiReasoningEffort,
   type CandidateMove,
+  type LmStudioModelInfo,
 } from '../src/ai/types';
 import {
   GAME_IDS,
@@ -670,13 +671,88 @@ function normalizeLmStudioBaseUrl(rawUrl: string | undefined, fallback: string):
   return `${parsed.origin}${cleanPath}`;
 }
 
-function pickPreferredLmStudioModel(models: readonly string[], fallback: string): string {
-  const jebadiah = models.find((id) => /jebadiah/i.test(id));
-  if (jebadiah !== undefined) {
-    return jebadiah;
+export function pickPreferredLmStudioModel(
+  models: readonly LmStudioModelInfo[],
+  fallback: string,
+): string {
+  const loadedPlayable = models.find(
+    (item) => item.state === 'loaded' && item.type !== 'embeddings',
+  );
+  if (loadedPlayable !== undefined) {
+    return loadedPlayable.id;
   }
-  const first = models[0];
-  return first !== undefined ? first : fallback;
+  const firstPlayable = models.find((item) => item.type !== 'embeddings');
+  if (firstPlayable !== undefined) {
+    return firstPlayable.id;
+  }
+  return fallback;
+}
+
+export function normalizeLmStudioCatalog(raw: unknown): LmStudioModelInfo[] {
+  if (!isRecord(raw) || !Array.isArray(raw.data)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const items: LmStudioModelInfo[] = [];
+  for (const item of raw.data) {
+    if (!isRecord(item) || typeof item.id !== 'string') {
+      continue;
+    }
+    const id = item.id.trim();
+    if (id.length === 0 || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const type =
+      typeof item.type === 'string' && item.type.trim().length > 0
+        ? item.type.trim().toLowerCase()
+        : 'unknown';
+    const state =
+      typeof item.state === 'string' && item.state.trim().length > 0
+        ? item.state.trim().toLowerCase()
+        : 'unknown';
+    items.push({ id, type, state });
+  }
+  items.sort((a, b) => {
+    const aLoaded = a.state === 'loaded' ? 0 : 1;
+    const bLoaded = b.state === 'loaded' ? 0 : 1;
+    return aLoaded - bLoaded;
+  });
+  return items;
+}
+
+async function fetchLmStudioModelCatalog(
+  baseUrl: string,
+  signal: AbortSignal,
+): Promise<{ readonly online: boolean; readonly models: readonly LmStudioModelInfo[] }> {
+  try {
+    const v0Res = await fetch(`${baseUrl}/api/v0/models`, {
+      method: 'GET',
+      signal,
+    });
+    if (v0Res.ok) {
+      const raw: unknown = await v0Res.json();
+      return { online: true, models: normalizeLmStudioCatalog(raw) };
+    }
+  } catch {
+    if (signal.aborted) {
+      return { online: false, models: [] };
+    }
+  }
+
+  try {
+    const v1Res = await fetch(`${baseUrl}/v1/models`, {
+      method: 'GET',
+      signal,
+    });
+    if (!v1Res.ok) {
+      return { online: false, models: [] };
+    }
+    const raw: unknown = await v1Res.json();
+    return { online: true, models: normalizeLmStudioCatalog(raw) };
+  } catch {
+    return { online: false, models: [] };
+  }
 }
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
@@ -1633,44 +1709,390 @@ async function handleLmStudioModelsRequest(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 2500);
   try {
-    const response = await fetch(`${baseUrl}/v1/models`, {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    if (!response.ok) {
+    const catalog = await fetchLmStudioModelCatalog(baseUrl, controller.signal);
+    if (!catalog.online) {
       sendJson(res, 200, {
         online: false,
         baseUrl,
         models: [],
+        modelDetails: [],
         preferredModel: envConfig.lmStudioModel,
       });
       return;
     }
-    const raw: unknown = await response.json();
-    const models: string[] = [];
-    if (isRecord(raw) && Array.isArray(raw.data)) {
-      for (const item of raw.data) {
-        if (isRecord(item) && typeof item.id === 'string' && item.id.trim().length > 0) {
-          models.push(item.id.trim());
-        }
-      }
-    }
+    const playable = catalog.models.filter((item) => item.type !== 'embeddings');
     sendJson(res, 200, {
       online: true,
       baseUrl,
-      models,
-      preferredModel: pickPreferredLmStudioModel(models, envConfig.lmStudioModel),
+      models: playable.map((item) => item.id),
+      modelDetails: playable,
+      preferredModel: pickPreferredLmStudioModel(playable, envConfig.lmStudioModel),
     });
   } catch {
     sendJson(res, 200, {
       online: false,
       baseUrl,
       models: [],
+      modelDetails: [],
       preferredModel: envConfig.lmStudioModel,
     });
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+async function handleLmStudioDecisionModelRequest(
+  res: ServerResponse,
+  baseUrl: string,
+  requestedModel: string,
+  genericBody: GenericAiDecideRequest | null,
+  tetrisBody: AiDecideRequest | null,
+  upstreamController: AbortController,
+): Promise<void> {
+  let inputText: string;
+  let questions: DecisionCreateParams['questions'];
+
+  if (genericBody !== null) {
+    const firstOption = genericBody.options[0];
+    if (firstOption === undefined) {
+      sendJson(res, 400, { error: 'Nenhuma opção informada' });
+      return;
+    }
+    if (genericBody.options.length === 1) {
+      const dangerProbability =
+        firstOption.dangerHint !== undefined
+          ? Math.max(0, Math.min(1, firstOption.dangerHint))
+          : 0.1;
+      const metrics: AiDecisionMetrics = {
+        confidence: 1,
+        dangerProbability,
+        cachedTokens: 0,
+        topProbabilities: [{ moveId: firstOption.id, label: firstOption.label, probability: 1 }],
+      };
+      const decision = {
+        moveId: firstOption.id,
+        goal: genericBody.goals[0]?.value ?? 'stack',
+        reason: `${firstOption.label} (única jogada segura) · confiança 100%.`,
+      };
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+      writeSseEvent(res, 'done', {
+        text: JSON.stringify(decision),
+        usage: { input: 0, output: 0 },
+        model: requestedModel,
+        metrics,
+      });
+      res.end();
+      return;
+    }
+
+    inputText = `${genericBody.systemGuide}\n\n${formatGenericPromptInput(genericBody)}`;
+    questions = [
+      {
+        type: 'choice',
+        name: 'best_move',
+        instructions: `Select the strongest legal move for ${genericBody.gameId} from the candidate options.`,
+        choices: genericBody.options.map((option) => ({
+          value: `move_${option.id}`,
+          description: `${option.label}: ${option.description}`,
+        })),
+      },
+      {
+        type: 'choice',
+        name: 'strategy_goal',
+        instructions: 'Select the primary tactical goal for this turn.',
+        choices: genericBody.goals.map((g) => ({
+          value: g.value,
+          description: g.description,
+        })),
+      },
+      {
+        type: 'predicate',
+        name: 'board_danger',
+        instructions: genericBody.dangerInstruction,
+      },
+    ];
+  } else {
+    const body = tetrisBody!;
+    const firstCandidate = body.candidates[0];
+    if (firstCandidate === undefined) {
+      sendJson(res, 400, { error: 'Nenhuma jogada candidata informada' });
+      return;
+    }
+    if (body.candidates.length === 1) {
+      const dangerProbability = firstCandidate.maxHeight >= 15 ? 0.9 : 0.1;
+      const metrics: AiDecisionMetrics = {
+        confidence: 1,
+        dangerProbability,
+        cachedTokens: 0,
+        topProbabilities: [
+          {
+            moveId: firstCandidate.id,
+            label: formatMoveShortLabel(firstCandidate),
+            probability: 1,
+          },
+        ],
+      };
+      const decision = {
+        moveId: firstCandidate.id,
+        goal: firstCandidate.linesCleared > 0 ? 'clear' : 'survive',
+        reason: buildDecisionsSummaryReason(firstCandidate, 1, dangerProbability),
+      };
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+      writeSseEvent(res, 'done', {
+        text: JSON.stringify(decision),
+        usage: { input: 0, output: 0 },
+        model: requestedModel,
+        metrics,
+      });
+      res.end();
+      return;
+    }
+
+    const parsedGrid = parseBoardAsciiGrid(body.boardAscii);
+    inputText = `${DECISIONS_DEVELOPER_GUIDE}\n\n${formatTetrisBoardOverview(body, parsedGrid)}`;
+    questions = [
+      {
+        type: 'choice',
+        name: 'best_move',
+        instructions:
+          'Pick the strongest legal Tetris placement from the shuffled choices using the board overview and each geometric placement preview (prefer encaixe=rente, flat/low perfil, clean line clears, and safe side wells).',
+        choices: body.candidates.map((move) => ({
+          value: `move_${move.id}`,
+          description: formatTetrisCandidateDetails(move, parsedGrid),
+        })),
+      },
+      {
+        type: 'choice',
+        name: 'strategy_goal',
+        instructions: 'Select the primary tactical goal for this Tetris turn.',
+        choices: [
+          { value: 'clear', description: 'Clear lines immediately to reduce height or score.' },
+          { value: 'setup_tetris', description: 'Keep the board clean and preserve a Tetris well.' },
+          { value: 'stack', description: 'Stack pieces flat without creating holes.' },
+          { value: 'survive', description: 'Defend against a high stack or emergency danger.' },
+        ],
+      },
+      {
+        type: 'predicate',
+        name: 'board_danger',
+        instructions:
+          'Is the Tetris stack dangerously high or severely fragmented with holes requiring defensive play?',
+      },
+    ];
+  }
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${baseUrl}/v1/decisions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        model: requestedModel,
+        input: inputText,
+        questions,
+      }),
+      signal: upstreamController.signal,
+    });
+  } catch (error: unknown) {
+    if (upstreamController.signal.aborted) {
+      return;
+    }
+    const detail = error instanceof Error ? sanitizeErrorMessage(error.message) : '';
+    sendJson(res, 503, {
+      error: `LM Studio indisponível em ${baseUrl} (/v1/decisions).${detail.length > 0 ? ` (${detail})` : ''}`,
+    });
+    return;
+  }
+
+  if (!upstream.ok) {
+    let errorMessage = `Erro HTTP ${upstream.status} no LM Studio (/v1/decisions)`;
+    try {
+      const errText = await upstream.text();
+      const parsedErr: unknown = JSON.parse(errText);
+      if (isRecord(parsedErr) && isRecord(parsedErr.error) && typeof parsedErr.error.message === 'string') {
+        errorMessage = sanitizeErrorMessage(parsedErr.error.message);
+      } else if (errText.trim().length > 0) {
+        errorMessage = sanitizeErrorMessage(errText.trim().slice(0, 240));
+      }
+    } catch {
+      errorMessage = `Erro HTTP ${upstream.status} no LM Studio (/v1/decisions)`;
+    }
+    sendJson(res, upstream.status, { error: errorMessage });
+    return;
+  }
+
+  let rawResponse: unknown;
+  try {
+    rawResponse = await upstream.json();
+  } catch {
+    sendJson(res, 502, { error: 'Resposta JSON inválida do LM Studio (/v1/decisions)' });
+    return;
+  }
+
+  if (!isRecord(rawResponse) || !Array.isArray(rawResponse.answers)) {
+    sendJson(res, 502, { error: 'Formato inesperado retornado pelo LM Studio (/v1/decisions)' });
+    return;
+  }
+
+  const actualModel =
+    typeof rawResponse.model === 'string' && rawResponse.model.trim().length > 0
+      ? rawResponse.model.trim()
+      : requestedModel;
+  if (actualModel.toLowerCase() !== requestedModel.toLowerCase()) {
+    sendJson(res, 409, {
+      error: `LM Studio executou "${actualModel}" em vez de "${requestedModel}". Verifique se "${requestedModel}" está carregado no LM Studio.`,
+    });
+    return;
+  }
+
+  let chosenId: number | null = null;
+  let confidence = 0;
+  let topProbabilities: AiMoveProbability[] = [];
+  let goal: AiGoal | null = null;
+  let dangerProbability: number | null = null;
+
+  const labelById = new Map<number, string>();
+  if (genericBody !== null) {
+    for (const opt of genericBody.options) {
+      labelById.set(opt.id, opt.label);
+    }
+  } else {
+    for (const cand of tetrisBody!.candidates) {
+      labelById.set(cand.id, formatMoveShortLabel(cand));
+    }
+  }
+
+  for (const answer of rawResponse.answers) {
+    if (!isRecord(answer)) {
+      continue;
+    }
+    if (answer.type === 'choice' && answer.name === 'best_move') {
+      const choiceVal = answer.choice;
+      if (typeof choiceVal === 'string' || typeof choiceVal === 'boolean') {
+        const parsedId = parseMoveChoiceValue(choiceVal);
+        if (parsedId !== null && labelById.has(parsedId)) {
+          chosenId = parsedId;
+        }
+      }
+      if (isFiniteNumber(answer.confidence)) {
+        confidence = Math.max(0, Math.min(1, answer.confidence));
+      }
+      if (Array.isArray(answer.probabilities)) {
+        const ranked: AiMoveProbability[] = [];
+        for (const item of answer.probabilities) {
+          if (!isRecord(item) || !isFiniteNumber(item.probability)) {
+            continue;
+          }
+          const val = item.value;
+          if (typeof val !== 'string' && typeof val !== 'boolean') {
+            continue;
+          }
+          const id = parseMoveChoiceValue(val);
+          if (id === null) {
+            continue;
+          }
+          const label = labelById.get(id);
+          if (label === undefined) {
+            continue;
+          }
+          ranked.push({
+            moveId: id,
+            label,
+            probability: Math.max(0, Math.min(1, item.probability)),
+          });
+        }
+        ranked.sort((a, b) => b.probability - a.probability);
+        topProbabilities = ranked.slice(0, 3);
+      }
+    } else if (answer.type === 'choice' && answer.name === 'strategy_goal') {
+      const choiceVal = answer.choice;
+      if ((typeof choiceVal === 'string' || typeof choiceVal === 'boolean') && isAiGoal(choiceVal)) {
+        goal = choiceVal;
+      }
+    } else if (answer.type === 'predicate' && answer.name === 'board_danger') {
+      if (isFiniteNumber(answer.probability)) {
+        dangerProbability = Math.max(0, Math.min(1, answer.probability));
+      }
+    }
+  }
+
+  if (chosenId === null) {
+    sendJson(res, 502, {
+      error: `O modelo "${actualModel}" no LM Studio não retornou uma jogada válida da lista.`,
+    });
+    return;
+  }
+
+  const rawUsage = isRecord(rawResponse.usage) ? rawResponse.usage : null;
+  const usage: ParsedUsage | null =
+    rawUsage !== null && isFiniteNumber(rawUsage.input_tokens) && isFiniteNumber(rawUsage.output_tokens)
+      ? {
+          input: Math.max(0, Math.round(rawUsage.input_tokens)),
+          output: Math.max(0, Math.round(rawUsage.output_tokens)),
+        }
+      : null;
+  const cachedTokens =
+    rawUsage !== null &&
+    isRecord(rawUsage.input_tokens_details) &&
+    isFiniteNumber(rawUsage.input_tokens_details.cached_tokens)
+      ? Math.max(0, Math.round(rawUsage.input_tokens_details.cached_tokens))
+      : 0;
+
+  const metrics: AiDecisionMetrics = {
+    confidence,
+    dangerProbability,
+    cachedTokens,
+    topProbabilities,
+  };
+
+  let finalGoal: AiGoal;
+  let reason: string;
+  if (genericBody !== null) {
+    const matchedOpt = genericBody.options.find((opt) => opt.id === chosenId)!;
+    finalGoal = goal ?? genericBody.goals[0]?.value ?? 'stack';
+    const dangerText =
+      dangerProbability !== null ? ` · risco ${Math.round(dangerProbability * 100)}%` : '';
+    reason = `${matchedOpt.label} (${matchedOpt.description}) · confiança ${Math.round(confidence * 100)}%${dangerText}.`;
+  } else {
+    const matchedMove = tetrisBody!.candidates.find((cand) => cand.id === chosenId)!;
+    finalGoal = goal ?? (matchedMove.linesCleared > 0 ? 'clear' : 'stack');
+    reason = buildDecisionsSummaryReason(matchedMove, confidence, dangerProbability);
+  }
+
+  const decision = {
+    moveId: chosenId,
+    goal: finalGoal,
+    reason,
+  };
+
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  if (usage !== null) {
+    writeSseEvent(res, 'usage', usage);
+  }
+  writeSseEvent(res, 'done', {
+    text: JSON.stringify(decision),
+    usage,
+    model: actualModel,
+    metrics,
+  });
+  res.end();
 }
 
 async function handleLmStudioDecideRequest(
@@ -1736,6 +2158,39 @@ async function handleLmStudioDecideRequest(
       abortUpstream();
     }
   });
+
+  const catalogController = new AbortController();
+  const catalogTimer = setTimeout(() => catalogController.abort(), 1500);
+  let matchedCatalogModel: LmStudioModelInfo | undefined;
+  try {
+    const catalog = await fetchLmStudioModelCatalog(baseUrl, catalogController.signal);
+    if (catalog.online) {
+      matchedCatalogModel = catalog.models.find(
+        (item) => item.id.toLowerCase() === requestedModel.toLowerCase(),
+      );
+    }
+  } finally {
+    clearTimeout(catalogTimer);
+  }
+
+  if (matchedCatalogModel?.type === 'embeddings') {
+    sendJson(res, 400, {
+      error: `O modelo "${requestedModel}" é de embeddings e não pode jogar. Selecione um modelo LLM ou Decision.`,
+    });
+    return;
+  }
+
+  if (matchedCatalogModel?.type === 'decision') {
+    await handleLmStudioDecisionModelRequest(
+      res,
+      baseUrl,
+      matchedCatalogModel.id,
+      genericBody,
+      body,
+      upstreamController,
+    );
+    return;
+  }
 
   const lmInstructions =
     genericBody !== null
@@ -1856,6 +2311,7 @@ async function handleLmStudioDecideRequest(
   let insideThinkTag = false;
   let pendingTagBuffer = '';
   let usage: ParsedUsage | null = null;
+  let observedModel: string | null = null;
   let emittedTerminal = false;
 
   const emitContentChunk = (chunk: string): void => {
@@ -1931,8 +2387,20 @@ async function handleLmStudioDecideRequest(
     } catch {
       return;
     }
-    if (!isRecord(parsed)) {
+    if (!isRecord(parsed) || emittedTerminal) {
       return;
+    }
+    if (typeof parsed.model === 'string' && parsed.model.trim().length > 0) {
+      const actualModel = parsed.model.trim();
+      observedModel = actualModel;
+      if (actualModel.toLowerCase() !== requestedModel.toLowerCase()) {
+        emittedTerminal = true;
+        writeSseEvent(res, 'error', {
+          message: `LM Studio executou "${actualModel}" em vez de "${requestedModel}". Carregue "${requestedModel}" no LM Studio ou selecione o modelo carregado.`,
+        });
+        abortUpstream();
+        return;
+      }
     }
     if (isRecord(parsed.usage)) {
       const promptTokens = isFiniteNumber(parsed.usage.prompt_tokens)
@@ -1986,7 +2454,11 @@ async function handleLmStudioDecideRequest(
       }
       emittedTerminal = true;
       if (accumulatedContent.trim().length > 0) {
-        writeSseEvent(res, 'done', { text: accumulatedContent, usage });
+        writeSseEvent(res, 'done', {
+          text: accumulatedContent,
+          usage,
+          model: observedModel ?? requestedModel,
+        });
       } else {
         writeSseEvent(res, 'error', { message: 'LM Studio encerrou sem retornar decisão JSON' });
       }

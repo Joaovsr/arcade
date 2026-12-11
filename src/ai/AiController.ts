@@ -24,6 +24,7 @@ import {
   type AiSnapshot,
   type AiTokenUsage,
   type CandidateMove,
+  type LmStudioModelInfo,
 } from './types';
 
 const MAX_LOG_ENTRIES = 40;
@@ -244,6 +245,7 @@ export class AiController {
   private serverDefaultModel: string = DEFAULT_AI_CONFIG.model;
   private lmStudioOnline = false;
   private lmStudioModels: readonly string[] = [];
+  private lmStudioModelDetails: readonly LmStudioModelInfo[] = [];
   private lmStudioModelExplicitlySet = false;
   private activeTarget: ActivePiece | null = null;
   private logs: AiLogEntry[] = [];
@@ -478,6 +480,7 @@ export class AiController {
       if (!response.ok || this.disposed) {
         this.lmStudioOnline = false;
         this.lmStudioModels = [];
+        this.lmStudioModelDetails = [];
         this.emitSnapshot(true);
         return;
       }
@@ -494,8 +497,21 @@ export class AiController {
           }
         }
       }
+      const details: LmStudioModelInfo[] = [];
+      if (Array.isArray(data.modelDetails)) {
+        for (const item of data.modelDetails) {
+          if (isRecord(item) && typeof item.id === 'string' && item.id.trim().length > 0) {
+            details.push({
+              id: item.id.trim(),
+              type: typeof item.type === 'string' ? item.type.trim() : 'unknown',
+              state: typeof item.state === 'string' ? item.state.trim() : 'unknown',
+            });
+          }
+        }
+      }
       this.lmStudioOnline = online;
       this.lmStudioModels = models;
+      this.lmStudioModelDetails = details;
 
       const preferred =
         typeof data.preferredModel === 'string' && data.preferredModel.trim().length > 0
@@ -504,7 +520,7 @@ export class AiController {
       if (
         online &&
         preferred !== null &&
-        (!this.lmStudioModelExplicitlySet || !models.includes(this.config.lmStudioModel))
+        (!this.lmStudioModelExplicitlySet || this.config.lmStudioModel.trim().length === 0)
       ) {
         this.config = {
           ...this.config,
@@ -516,6 +532,7 @@ export class AiController {
       if (!this.disposed) {
         this.lmStudioOnline = false;
         this.lmStudioModels = [];
+        this.lmStudioModelDetails = [];
         this.emitSnapshot(true);
       }
     }
@@ -1122,7 +1139,12 @@ export class AiController {
           ? parsed.text
           : turn.outputJsonText;
       const usage = parseTokenUsage(parsed.usage) ?? turn.usage;
-      this.handleStreamDone(turn, text, usage);
+      const modelOverride =
+        typeof parsed.model === 'string' && parsed.model.trim().length > 0
+          ? parsed.model.trim()
+          : undefined;
+      const metricsOverride = parseDecisionMetrics(parsed.metrics) ?? undefined;
+      this.handleStreamDone(turn, text, usage, modelOverride, metricsOverride);
       return;
     }
 
@@ -1199,6 +1221,8 @@ export class AiController {
     turn: ActiveTurn,
     finalText: string,
     usage: AiTokenUsage | null,
+    modelOverride?: string,
+    metricsOverride?: AiDecisionMetrics,
   ): void {
     if (this.disposed || turn.streamCompleted || turn.settled) {
       return;
@@ -1250,11 +1274,12 @@ export class AiController {
 
     this.updateLogEntry(turn.logId, (entry) => ({
       ...entry,
+      model: modelOverride ?? entry.model,
       status: isFinished ? 'done' : 'executing',
       latencyMs,
       tokens: usage,
       decision: finalDecision,
-      metrics: turn.localStream?.metrics ?? entry.metrics,
+      metrics: metricsOverride ?? turn.localStream?.metrics ?? entry.metrics,
       streamText: finalText.length > 0 ? finalText : entry.streamText,
     }));
 
@@ -1559,6 +1584,7 @@ export class AiController {
       serverDefaultModel: this.serverDefaultModel,
       lmStudioOnline: this.lmStudioOnline,
       lmStudioModels: this.lmStudioModels,
+      lmStudioModelDetails: this.lmStudioModelDetails,
       activeTarget: this.activeTarget,
       logs: this.logs,
       totalTokens: this.totalTokens,
