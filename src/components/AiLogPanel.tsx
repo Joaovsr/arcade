@@ -145,7 +145,7 @@ export function AiLogPanel({
     serverConfigured,
     lmStudioOnline,
     lmStudioModels,
-    lmStudioModelDetails,
+    lmStudioModelDetails = [],
     logs,
     totalTokens,
     avgLatencyMs,

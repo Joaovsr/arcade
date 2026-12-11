@@ -106,7 +106,7 @@ export interface AiSnapshot {
   readonly serverDefaultModel: string;
   readonly lmStudioOnline: boolean;
   readonly lmStudioModels: readonly string[];
-  readonly lmStudioModelDetails: readonly LmStudioModelInfo[];
+  readonly lmStudioModelDetails?: readonly LmStudioModelInfo[];
   readonly activeTarget: ActivePiece | null;
   readonly logs: readonly AiLogEntry[];
   readonly totalTokens: AiTokenUsage;
