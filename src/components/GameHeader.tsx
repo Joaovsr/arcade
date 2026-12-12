@@ -6,6 +6,7 @@ import {
   BotIcon,
   ExitFullscreenIcon,
   FullscreenIcon,
+  HomeGridIcon,
   PauseIcon,
   PlayIcon,
   SettingsIcon,
@@ -23,6 +24,7 @@ export interface GameHeaderStats {
 export interface GameHeaderProps {
   readonly activeGame: GameId;
   readonly onSelectGame: (id: GameId) => void;
+  readonly onGoHome: () => void;
   readonly phase: GamePhase;
   readonly stats: GameHeaderStats;
   readonly isMuted: boolean;
@@ -43,6 +45,7 @@ const numberFormatter = new Intl.NumberFormat('pt-BR');
 export function GameHeader({
   activeGame,
   onSelectGame,
+  onGoHome,
   phase,
   stats,
   isMuted,
@@ -64,6 +67,16 @@ export function GameHeader({
   return (
     <header className="game-header">
       <div className="header-brand-group">
+        <button
+          type="button"
+          className="icon-btn home-nav-btn"
+          onClick={onGoHome}
+          aria-label="Voltar para a página inicial"
+          title="Todos os jogos"
+        >
+          <HomeGridIcon size={15} />
+        </button>
+
         <div className="brand-mark" aria-label={activeMeta.name}>
           {activeMeta.wordmark}
           <span className="brand-dot">.</span>

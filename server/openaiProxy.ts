@@ -6,6 +6,7 @@ import {
   DECISIONS_MODEL,
   DEFAULT_LM_STUDIO_MODEL,
   DEFAULT_LM_STUDIO_URL,
+  GEMINI_DECISIONS_MODEL,
   type AiDecideRequest,
   type AiDecisionMetrics,
   type AiGoal,
@@ -25,6 +26,8 @@ import { getPieceCells } from '../src/engine/tetrominoes';
 import { PIECE_KINDS, type PieceKind, type Rotation } from '../src/engine/types';
 
 const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
+const GEMINI_DECISIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/decisions';
+const MAX_GEMINI_CHOICE_OPTIONS = 255;
 const DEFAULT_OPENAI_MODEL = 'gpt-6.1-terra';
 const DECISIONS_CACHE_KEY = 'tetris-decisions-v2';
 const MAX_BODY_BYTES = 128 * 1024;
@@ -81,6 +84,8 @@ class PayloadTooLargeError extends Error {
 interface EnvConfig {
   readonly apiKey: string;
   readonly defaultModel: string;
+  readonly geminiApiKey: string;
+  readonly geminiDecisionsModel: string;
   readonly lmStudioUrl: string;
   readonly lmStudioModel: string;
 }
@@ -320,8 +325,10 @@ function supportsReasoningEffort(model: string): boolean {
   return /^(?:gpt-[56]|o[134])(?:[-.]|$)/i.test(model.trim());
 }
 
-function sanitizeErrorMessage(message: string): string {
-  return message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]');
+export function sanitizeErrorMessage(message: string): string {
+  return message
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+    .replace(/\bAIza[A-Za-z0-9_-]{16,}\b/g, '[redacted]');
 }
 
 function padRowIndex(row: number): string {
@@ -618,11 +625,25 @@ function loadServerEnv(mode: string): EnvConfig {
   const env = loadEnv(mode, process.cwd(), '');
   const apiKey = (env.OPENAI_API_KEY ?? process.env.OPENAI_API_KEY ?? '').trim();
   const rawModel = (env.OPENAI_MODEL ?? process.env.OPENAI_MODEL ?? '').trim();
+  const geminiApiKey = (
+    env.GEMINI_API_KEY ??
+    process.env.GEMINI_API_KEY ??
+    env.GOOGLE_API_KEY ??
+    process.env.GOOGLE_API_KEY ??
+    ''
+  ).trim();
+  const rawGeminiModel = (
+    env.GEMINI_DECISIONS_MODEL ??
+    process.env.GEMINI_DECISIONS_MODEL ??
+    ''
+  ).trim();
   const rawLmUrl = (env.LM_STUDIO_URL ?? process.env.LM_STUDIO_URL ?? '').trim();
   const rawLmModel = (env.LM_STUDIO_MODEL ?? process.env.LM_STUDIO_MODEL ?? '').trim();
   return {
     apiKey,
     defaultModel: rawModel.length > 0 ? rawModel : DEFAULT_OPENAI_MODEL,
+    geminiApiKey,
+    geminiDecisionsModel: rawGeminiModel.length > 0 ? rawGeminiModel : GEMINI_DECISIONS_MODEL,
     lmStudioUrl: rawLmUrl.length > 0 ? rawLmUrl : DEFAULT_LM_STUDIO_URL,
     lmStudioModel: rawLmModel.length > 0 ? rawLmModel : DEFAULT_LM_STUDIO_MODEL,
   };
@@ -874,7 +895,11 @@ function extractCompletedText(responseObj: Record<string, unknown>, fallback: st
   return fallback;
 }
 
-function extractUpstreamErrorMessage(payload: unknown, fallbackStatus: number): string {
+function extractUpstreamErrorMessage(
+  payload: unknown,
+  fallbackStatus: number,
+  providerLabel = 'OpenAI',
+): string {
   if (isRecord(payload)) {
     if (isRecord(payload.error) && typeof payload.error.message === 'string') {
       return sanitizeErrorMessage(payload.error.message);
@@ -886,7 +911,7 @@ function extractUpstreamErrorMessage(payload: unknown, fallbackStatus: number): 
       return sanitizeErrorMessage(payload.message);
     }
   }
-  return `Erro da API OpenAI (HTTP ${fallbackStatus})`;
+  return `Erro da API ${providerLabel} (HTTP ${fallbackStatus})`;
 }
 
 async function handleDecideRequest(
@@ -1335,7 +1360,7 @@ async function handleGenericDecisionsApiRequest(
           },
           {
             role: 'user',
-            content: formatGenericPromptInput(generic),
+            content: generic.stateSummary,
           },
         ],
         questions,
@@ -1690,6 +1715,577 @@ async function handleDecisionsApiRequest(
   }
 }
 
+export interface GeminiDecisionsPayload {
+  readonly model: string;
+  readonly input: string;
+  readonly questions: {
+    readonly best_move: {
+      readonly type: 'choice';
+      readonly instructions: string;
+      readonly criteria: Readonly<Record<string, string>>;
+    };
+    readonly strategy_goal: {
+      readonly type: 'choice';
+      readonly instructions: string;
+      readonly criteria: Readonly<Record<string, string>>;
+    };
+    readonly board_danger: {
+      readonly type: 'noul';
+      readonly instructions: string;
+    };
+  };
+}
+
+export interface ParsedGeminiDecisionsResult {
+  readonly ok: true;
+  readonly model: string;
+  readonly chosenId: number;
+  readonly confidence: number;
+  readonly topProbabilities: readonly AiMoveProbability[];
+  readonly goal: AiGoal | null;
+  readonly dangerProbability: number | null;
+  readonly usage: ParsedUsage;
+  readonly cachedTokens: number;
+}
+
+export type GeminiDecisionsParseOutcome =
+  | ParsedGeminiDecisionsResult
+  | { readonly ok: false; readonly error: string };
+
+export function buildGeminiTetrisDecisionsPayload(
+  body: AiDecideRequest,
+  model = GEMINI_DECISIONS_MODEL,
+): GeminiDecisionsPayload {
+  const parsedGrid = parseBoardAsciiGrid(body.boardAscii);
+  const moveCriteria: Record<string, string> = {};
+  for (const move of body.candidates.slice(0, MAX_GEMINI_CHOICE_OPTIONS)) {
+    moveCriteria[`move_${move.id}`] = formatTetrisCandidateDetails(move, parsedGrid);
+  }
+
+  return {
+    model,
+    input: `${DECISIONS_DEVELOPER_GUIDE}\n\n${formatTetrisBoardOverview(body, parsedGrid)}`,
+    questions: {
+      best_move: {
+        type: 'choice',
+        instructions:
+          'Pick the strongest legal Tetris placement from the shuffled choices using the board overview and each geometric placement preview (prefer encaixe=rente, flat/low perfil, clean line clears, and safe side wells).',
+        criteria: moveCriteria,
+      },
+      strategy_goal: {
+        type: 'choice',
+        instructions: 'Select the primary tactical goal for this Tetris turn.',
+        criteria: {
+          clear: 'Clear lines immediately to reduce height or score.',
+          setup_tetris: 'Keep the board clean and preserve a Tetris well.',
+          stack: 'Stack pieces flat without creating holes.',
+          survive: 'Defend against a high stack or emergency danger.',
+        },
+      },
+      board_danger: {
+        type: 'noul',
+        instructions:
+          'Is the Tetris stack dangerously high or severely fragmented with holes requiring defensive play?',
+      },
+    },
+  };
+}
+
+export function buildGeminiGenericDecisionsPayload(
+  generic: GenericAiDecideRequest,
+  model = GEMINI_DECISIONS_MODEL,
+): GeminiDecisionsPayload {
+  const moveCriteria: Record<string, string> = {};
+  for (const option of generic.options.slice(0, MAX_GEMINI_CHOICE_OPTIONS)) {
+    moveCriteria[`move_${option.id}`] = `${option.label}: ${option.description}`;
+  }
+
+  const goalCriteria: Record<string, string> = {};
+  for (const goalOption of generic.goals) {
+    goalCriteria[goalOption.value] = goalOption.description;
+  }
+
+  return {
+    model,
+    input: `${generic.systemGuide}\n\n${formatGenericPromptInput(generic)}`,
+    questions: {
+      best_move: {
+        type: 'choice',
+        instructions: `Select the strongest legal move for ${generic.gameId} from the candidate options.`,
+        criteria: moveCriteria,
+      },
+      strategy_goal: {
+        type: 'choice',
+        instructions: 'Select the primary tactical goal for this turn.',
+        criteria: goalCriteria,
+      },
+      board_danger: {
+        type: 'noul',
+        instructions: generic.dangerInstruction,
+      },
+    },
+  };
+}
+
+function extractGeminiChoiceKey(answer: Record<string, unknown>): string | null {
+  if (typeof answer.choice === 'string' && answer.choice.trim().length > 0) {
+    return answer.choice.trim();
+  }
+  if (typeof answer.selected_option === 'string' && answer.selected_option.trim().length > 0) {
+    return answer.selected_option.trim();
+  }
+  return null;
+}
+
+function extractGeminiUsage(raw: Record<string, unknown>): {
+  readonly usage: ParsedUsage;
+  readonly cachedTokens: number;
+} {
+  const usageObj = isRecord(raw.usage)
+    ? raw.usage
+    : isRecord(raw.usageMetadata)
+      ? raw.usageMetadata
+      : null;
+
+  if (usageObj === null) {
+    return { usage: { input: 0, output: 0 }, cachedTokens: 0 };
+  }
+
+  const rawInput = isFiniteNumber(usageObj.total_input_tokens)
+    ? usageObj.total_input_tokens
+    : isFiniteNumber(usageObj.input_tokens)
+      ? usageObj.input_tokens
+      : isFiniteNumber(usageObj.inputTokenCount)
+        ? usageObj.inputTokenCount
+        : isFiniteNumber(usageObj.promptTokenCount)
+          ? usageObj.promptTokenCount
+          : 0;
+
+  const rawOutput = isFiniteNumber(usageObj.total_output_tokens)
+    ? usageObj.total_output_tokens
+    : isFiniteNumber(usageObj.output_tokens)
+      ? usageObj.output_tokens
+      : isFiniteNumber(usageObj.outputTokenCount)
+        ? usageObj.outputTokenCount
+        : 0;
+
+  const rawCached = isFiniteNumber(usageObj.total_cached_tokens)
+    ? usageObj.total_cached_tokens
+    : isFiniteNumber(usageObj.cached_tokens)
+      ? usageObj.cached_tokens
+      : isFiniteNumber(usageObj.cachedContentTokenCount)
+        ? usageObj.cachedContentTokenCount
+        : isRecord(usageObj.input_tokens_details) &&
+            isFiniteNumber(usageObj.input_tokens_details.cached_tokens)
+          ? usageObj.input_tokens_details.cached_tokens
+          : 0;
+
+  return {
+    usage: {
+      input: Math.max(0, Math.round(rawInput)),
+      output: Math.max(0, Math.round(rawOutput)),
+    },
+    cachedTokens: Math.max(0, Math.round(rawCached)),
+  };
+}
+
+export function parseGeminiDecisionsResponse(
+  raw: unknown,
+  labelById: ReadonlyMap<number, string>,
+  defaultModel = GEMINI_DECISIONS_MODEL,
+): GeminiDecisionsParseOutcome {
+  if (!isRecord(raw) || !isRecord(raw.answers)) {
+    return {
+      ok: false,
+      error: 'Formato inesperado retornado pela Gemini Decisions API',
+    };
+  }
+
+  const answers = raw.answers;
+  const bestMoveAnswer = isRecord(answers.best_move) ? answers.best_move : null;
+  if (bestMoveAnswer === null) {
+    return {
+      ok: false,
+      error: 'Gemini Decisions não retornou resposta para best_move',
+    };
+  }
+
+  let chosenId: number | null = null;
+  const choiceKey = extractGeminiChoiceKey(bestMoveAnswer);
+  if (choiceKey !== null) {
+    const parsedId = parseMoveChoiceValue(choiceKey);
+    if (parsedId !== null && labelById.has(parsedId)) {
+      chosenId = parsedId;
+    }
+  }
+
+  const ranked: AiMoveProbability[] = [];
+  if (isRecord(bestMoveAnswer.probabilities)) {
+    for (const [key, probValue] of Object.entries(bestMoveAnswer.probabilities)) {
+      if (!isFiniteNumber(probValue)) {
+        continue;
+      }
+      const id = parseMoveChoiceValue(key);
+      if (id === null) {
+        continue;
+      }
+      const label = labelById.get(id);
+      if (label === undefined) {
+        continue;
+      }
+      ranked.push({
+        moveId: id,
+        label,
+        probability: Math.max(0, Math.min(1, probValue)),
+      });
+    }
+  } else if (Array.isArray(bestMoveAnswer.probabilities)) {
+    for (const item of bestMoveAnswer.probabilities) {
+      if (!isRecord(item) || !isFiniteNumber(item.probability)) {
+        continue;
+      }
+      const val = item.value;
+      if (typeof val !== 'string' && typeof val !== 'boolean') {
+        continue;
+      }
+      const id = parseMoveChoiceValue(val);
+      if (id === null) {
+        continue;
+      }
+      const label = labelById.get(id);
+      if (label === undefined) {
+        continue;
+      }
+      ranked.push({
+        moveId: id,
+        label,
+        probability: Math.max(0, Math.min(1, item.probability)),
+      });
+    }
+  }
+
+  ranked.sort((a, b) => b.probability - a.probability);
+  const topProbabilities = ranked.slice(0, 3);
+
+  if (chosenId === null) {
+    return {
+      ok: false,
+      error: 'Gemini Decisions não retornou uma jogada válida da lista de candidatos',
+    };
+  }
+
+  const chosenProb = ranked.find((item) => item.moveId === chosenId)?.probability ?? 0;
+  const confidence = isFiniteNumber(bestMoveAnswer.confidence)
+    ? Math.max(0, Math.min(1, bestMoveAnswer.confidence))
+    : chosenProb;
+
+  let goal: AiGoal | null = null;
+  const goalAnswer = isRecord(answers.strategy_goal) ? answers.strategy_goal : null;
+  if (goalAnswer !== null) {
+    const goalKey = extractGeminiChoiceKey(goalAnswer);
+    if (goalKey !== null && isAiGoal(goalKey)) {
+      goal = goalKey;
+    }
+  }
+
+  let dangerProbability: number | null = null;
+  const dangerAnswer = isRecord(answers.board_danger) ? answers.board_danger : null;
+  if (dangerAnswer !== null) {
+    if (isFiniteNumber(dangerAnswer.noul)) {
+      dangerProbability = Math.max(0, Math.min(1, dangerAnswer.noul));
+    } else if (isFiniteNumber(dangerAnswer.probability)) {
+      dangerProbability = Math.max(0, Math.min(1, dangerAnswer.probability));
+    }
+  }
+
+  const { usage, cachedTokens } = extractGeminiUsage(raw);
+  const model =
+    typeof raw.model === 'string' && raw.model.trim().length > 0
+      ? raw.model.trim()
+      : defaultModel;
+
+  return {
+    ok: true,
+    model,
+    chosenId,
+    confidence,
+    topProbabilities,
+    goal,
+    dangerProbability,
+    usage,
+    cachedTokens,
+  };
+}
+
+async function handleGeminiDecisionsApiRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  mode: string,
+): Promise<void> {
+  const envConfig = loadServerEnv(mode);
+  if (envConfig.geminiApiKey.length === 0) {
+    sendJson(res, 503, { error: 'GEMINI_API_KEY não configurada em .env.local' });
+    return;
+  }
+
+  let rawBody: string;
+  try {
+    rawBody = await readRequestBody(req, MAX_BODY_BYTES);
+  } catch (error: unknown) {
+    if (error instanceof PayloadTooLargeError) {
+      sendJson(res, 413, { error: error.message });
+      return;
+    }
+    sendJson(res, 400, { error: 'Falha ao ler corpo da requisição' });
+    return;
+  }
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(rawBody);
+  } catch {
+    sendJson(res, 400, { error: 'JSON inválido na requisição' });
+    return;
+  }
+
+  const targetModel = envConfig.geminiDecisionsModel;
+  const generic = parseGenericDecideRequest(parsedJson, targetModel);
+  const tetris = generic === null ? parseDecideRequest(parsedJson, targetModel) : null;
+  if (generic === null && tetris === null) {
+    sendJson(res, 400, { error: 'Parâmetros inválidos para /api/ai/gemini/decisions' });
+    return;
+  }
+
+  if (generic !== null) {
+    const firstOption = generic.options[0];
+    if (firstOption === undefined) {
+      sendJson(res, 400, { error: 'Nenhuma opção informada' });
+      return;
+    }
+    if (generic.options.length === 1) {
+      const dangerProbability =
+        firstOption.dangerHint !== undefined
+          ? Math.max(0, Math.min(1, firstOption.dangerHint))
+          : 0.1;
+      const metrics: AiDecisionMetrics = {
+        confidence: 1,
+        dangerProbability,
+        cachedTokens: 0,
+        topProbabilities: [
+          {
+            moveId: firstOption.id,
+            label: firstOption.label,
+            probability: 1,
+          },
+        ],
+      };
+      sendJson(res, 200, {
+        model: targetModel,
+        decision: {
+          moveId: firstOption.id,
+          goal: generic.goals[0]?.value ?? 'stack',
+          reason: `${firstOption.label} (única jogada segura) · confiança 100%.`,
+        },
+        metrics,
+        usage: { input: 0, output: 0 },
+      });
+      return;
+    }
+  } else {
+    const firstCandidate = tetris!.candidates[0];
+    if (firstCandidate === undefined) {
+      sendJson(res, 400, { error: 'Nenhuma jogada candidata informada' });
+      return;
+    }
+    if (tetris!.candidates.length === 1) {
+      const metrics: AiDecisionMetrics = {
+        confidence: 1,
+        dangerProbability: firstCandidate.maxHeight >= 15 ? 0.9 : 0.1,
+        cachedTokens: 0,
+        topProbabilities: [
+          {
+            moveId: firstCandidate.id,
+            label: formatMoveShortLabel(firstCandidate),
+            probability: 1,
+          },
+        ],
+      };
+      sendJson(res, 200, {
+        model: targetModel,
+        decision: {
+          moveId: firstCandidate.id,
+          goal: firstCandidate.linesCleared > 0 ? 'clear' : 'survive',
+          reason: buildDecisionsSummaryReason(firstCandidate, 1, metrics.dangerProbability),
+        },
+        metrics,
+        usage: { input: 0, output: 0 },
+      });
+      return;
+    }
+  }
+
+  const upstreamController = new AbortController();
+  const abortUpstream = (): void => {
+    if (!upstreamController.signal.aborted) {
+      upstreamController.abort();
+    }
+  };
+  req.on('close', () => {
+    if (!req.complete) {
+      abortUpstream();
+    }
+  });
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      abortUpstream();
+    }
+  });
+
+  const payload =
+    generic !== null
+      ? buildGeminiGenericDecisionsPayload(generic, targetModel)
+      : buildGeminiTetrisDecisionsPayload(tetris!, targetModel);
+
+  let upstreamRes: Response;
+  try {
+    upstreamRes = await fetch(GEMINI_DECISIONS_URL, {
+      method: 'POST',
+      headers: {
+        'x-goog-api-key': envConfig.geminiApiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: upstreamController.signal,
+    });
+  } catch (error: unknown) {
+    if (upstreamController.signal.aborted || res.writableEnded) {
+      return;
+    }
+    const message =
+      error instanceof Error && error.message.trim().length > 0
+        ? sanitizeErrorMessage(error.message.trim())
+        : 'Falha de rede ao consultar Gemini Decisions API';
+    sendJson(res, 502, { error: message });
+    return;
+  }
+
+  if (upstreamController.signal.aborted || res.writableEnded) {
+    return;
+  }
+
+  if (!upstreamRes.ok) {
+    let errorMessage = `Erro da API Gemini Decisions (HTTP ${upstreamRes.status})`;
+    try {
+      const errorText = await upstreamRes.text();
+      if (errorText.trim().length > 0) {
+        try {
+          const parsedError: unknown = JSON.parse(errorText);
+          errorMessage = extractUpstreamErrorMessage(
+            parsedError,
+            upstreamRes.status,
+            'Gemini Decisions',
+          );
+        } catch {
+          errorMessage = sanitizeErrorMessage(errorText.trim().slice(0, 300));
+        }
+      }
+    } catch {
+      errorMessage = `Erro da API Gemini Decisions (HTTP ${upstreamRes.status})`;
+    }
+    sendJson(res, upstreamRes.status, { error: errorMessage });
+    return;
+  }
+
+  let rawResponse: unknown;
+  try {
+    rawResponse = await upstreamRes.json();
+  } catch {
+    sendJson(res, 502, { error: 'Resposta JSON inválida da Gemini Decisions API' });
+    return;
+  }
+
+  if (upstreamController.signal.aborted || res.writableEnded) {
+    return;
+  }
+
+  const labelById = new Map<number, string>();
+  if (generic !== null) {
+    for (const opt of generic.options) {
+      labelById.set(opt.id, opt.label);
+    }
+  } else {
+    for (const cand of tetris!.candidates) {
+      labelById.set(cand.id, formatMoveShortLabel(cand));
+    }
+  }
+
+  const parsed = parseGeminiDecisionsResponse(rawResponse, labelById, targetModel);
+  if (!parsed.ok) {
+    sendJson(res, 502, { error: parsed.error });
+    return;
+  }
+
+  const metrics: AiDecisionMetrics = {
+    confidence: parsed.confidence,
+    dangerProbability: parsed.dangerProbability,
+    cachedTokens: parsed.cachedTokens,
+    topProbabilities: parsed.topProbabilities,
+  };
+
+  if (generic !== null) {
+    const chosenOption = generic.options.find((opt) => opt.id === parsed.chosenId);
+    if (chosenOption === undefined) {
+      sendJson(res, 502, {
+        error: 'Gemini Decisions não retornou uma jogada válida da lista de candidatos',
+      });
+      return;
+    }
+    const finalGoal: AiGoal = parsed.goal ?? generic.goals[0]?.value ?? 'stack';
+    const dangerText =
+      parsed.dangerProbability !== null
+        ? ` · risco ${Math.round(parsed.dangerProbability * 100)}%`
+        : '';
+    const reason = `${chosenOption.label} (${chosenOption.description}) · confiança ${Math.round(parsed.confidence * 100)}%${dangerText}.`;
+
+    sendJson(res, 200, {
+      model: parsed.model,
+      decision: {
+        moveId: chosenOption.id,
+        goal: finalGoal,
+        reason,
+      },
+      metrics,
+      usage: parsed.usage,
+    });
+    return;
+  }
+
+  const chosenMove = tetris!.candidates.find((cand) => cand.id === parsed.chosenId);
+  if (chosenMove === undefined) {
+    sendJson(res, 502, {
+      error: 'Gemini Decisions não retornou uma jogada válida da lista de candidatos',
+    });
+    return;
+  }
+
+  const finalGoal: AiGoal = parsed.goal ?? (chosenMove.linesCleared > 0 ? 'clear' : 'stack');
+  sendJson(res, 200, {
+    model: parsed.model,
+    decision: {
+      moveId: chosenMove.id,
+      goal: finalGoal,
+      reason: buildDecisionsSummaryReason(
+        chosenMove,
+        parsed.confidence,
+        parsed.dangerProbability,
+      ),
+    },
+    metrics,
+    usage: parsed.usage,
+  });
+}
+
 async function handleLmStudioModelsRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -1789,7 +2385,7 @@ async function handleLmStudioDecisionModelRequest(
       return;
     }
 
-    inputText = `${genericBody.systemGuide}\n\n${formatGenericPromptInput(genericBody)}`;
+    inputText = `${genericBody.systemGuide}\n\n${genericBody.stateSummary}`;
     questions = [
       {
         type: 'choice',
@@ -2492,11 +3088,22 @@ function attachOpenAiMiddleware(middlewares: Connect.Server, mode: string): void
       const envConfig = loadServerEnv(mode);
       sendJson(res, 200, {
         configured: envConfig.apiKey.length > 0,
+        geminiConfigured: envConfig.geminiApiKey.length > 0,
+        geminiDecisionsModel: envConfig.geminiDecisionsModel,
         defaultModel: envConfig.defaultModel,
         decisionsModel: DECISIONS_MODEL,
         lmStudioUrl: envConfig.lmStudioUrl,
         lmStudioModel: envConfig.lmStudioModel,
       });
+      return;
+    }
+
+    if (pathname === '/api/ai/gemini/decisions') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'Método não permitido' });
+        return;
+      }
+      void handleGeminiDecisionsApiRequest(req, res, mode);
       return;
     }
 

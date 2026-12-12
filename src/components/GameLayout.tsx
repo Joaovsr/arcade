@@ -16,6 +16,7 @@ import { TouchControls } from './TouchControls';
 interface GameLayoutProps {
   readonly activeGame: GameId;
   readonly onSelectGame: (id: GameId) => void;
+  readonly onGoHome: () => void;
   readonly hud: HudSnapshot;
   readonly bindings: KeyBindings;
   readonly isMuted: boolean;
@@ -42,6 +43,7 @@ const numberFormatter = new Intl.NumberFormat('pt-BR');
 export function GameLayout({
   activeGame,
   onSelectGame,
+  onGoHome,
   hud,
   bindings,
   isMuted,
@@ -69,6 +71,7 @@ export function GameLayout({
       <GameHeader
         activeGame={activeGame}
         onSelectGame={onSelectGame}
+        onGoHome={onGoHome}
         phase={phase}
         stats={{
           score: stats.score,

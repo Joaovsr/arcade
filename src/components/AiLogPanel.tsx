@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import type { GameId } from '../platform/types';
 import {
   DECISIONS_MODEL,
+  GEMINI_DECISIONS_MODEL,
   OPENAI_MODEL_PRESETS,
   type AiConfig,
   type AiGoal,
@@ -38,11 +39,16 @@ export interface AiLogPanelProps {
 
 const CUSTOM_MODEL_VALUE = '__custom__';
 
-const PROVIDER_OPTIONS: readonly { readonly value: AiProvider; readonly label: string }[] = [
-  { value: 'decisions', label: 'Decisions' },
-  { value: 'responses', label: 'Responses' },
-  { value: 'lmstudio', label: 'LM Studio' },
-  { value: 'local', label: 'Local' },
+const PROVIDER_OPTIONS: readonly {
+  readonly value: AiProvider;
+  readonly label: string;
+  readonly title: string;
+}[] = [
+  { value: 'decisions', label: 'Decisions', title: `OpenAI Decisions (${DECISIONS_MODEL})` },
+  { value: 'gemini', label: 'Gemini', title: `Gemini Decisions (${GEMINI_DECISIONS_MODEL})` },
+  { value: 'responses', label: 'Responses', title: 'OpenAI Responses API' },
+  { value: 'lmstudio', label: 'LM Studio', title: 'LM Studio local' },
+  { value: 'local', label: 'Local', title: 'Heurística local no navegador' },
 ];
 
 const EFFORT_OPTIONS: readonly { readonly value: AiReasoningEffort; readonly label: string }[] = [
@@ -78,6 +84,13 @@ const SNAKE_GOAL_LABEL: Readonly<Record<AiGoal, string>> = {
   setup_tetris: 'ROTA',
   stack: 'ESPAÇO',
   survive: 'FUGA',
+};
+
+const BREAKOUT_GOAL_LABEL: Readonly<Record<AiGoal, string>> = {
+  clear: 'TIJOLO',
+  setup_tetris: 'TÚNEL',
+  stack: 'ÂNGULO',
+  survive: 'DEFESA',
 };
 
 const ACTION_SYMBOLS: Readonly<Record<GameAction, string>> = {
@@ -143,6 +156,8 @@ export function AiLogPanel({
     config,
     status,
     serverConfigured,
+    geminiConfigured = false,
+    geminiDecisionsModel = GEMINI_DECISIONS_MODEL,
     lmStudioOnline,
     lmStudioModels,
     lmStudioModelDetails = [],
@@ -347,7 +362,7 @@ export function AiLogPanel({
 
       <div className="ai-controls">
         <div
-          className="ai-segmented ai-segmented-4"
+          className="ai-segmented ai-segmented-5"
           role="group"
           aria-label="Provedor da IA"
         >
@@ -356,6 +371,7 @@ export function AiLogPanel({
               key={option.value}
               type="button"
               className="ai-segmented-btn"
+              title={option.title}
               aria-pressed={config.provider === option.value}
               onClick={() => {
                 onChangeConfig({ provider: option.value });
@@ -504,6 +520,30 @@ export function AiLogPanel({
           </div>
         )}
 
+        {config.provider === 'gemini' && (
+          <div className="ai-openai-fields">
+            {!geminiConfigured && (
+              <div className="ai-setup-banner" role="status">
+                <p className="ai-setup-text">
+                  Configure <code>GEMINI_API_KEY</code> em <code>.env.local</code> e reinicie o dev server
+                </p>
+                <button
+                  type="button"
+                  className="ai-setup-action"
+                  onClick={() => onChangeConfig({ provider: 'local' })}
+                >
+                  Usar modo Local agora
+                </button>
+              </div>
+            )}
+
+            <div className="ai-decisions-info">
+              <span className="ai-decisions-badge">{geminiDecisionsModel}</span>
+              <span className="ai-decisions-meta">POST /v1beta/decisions · 0 output tokens</span>
+            </div>
+          </div>
+        )}
+
         {config.provider === 'responses' && (
           <div className="ai-openai-fields">
             {!serverConfigured && (
@@ -587,7 +627,9 @@ export function AiLogPanel({
               <span className="ai-checkbox-hint">
                 {gameId === 'snake'
                   ? 'Avanço contínuo enquanto pensa'
-                  : 'Gravidade ativa enquanto pensa'}
+                  : gameId === 'breakout'
+                    ? 'Bola em movimento enquanto pensa'
+                    : 'Gravidade ativa enquanto pensa'}
               </span>
             </div>
             <input
@@ -599,22 +641,24 @@ export function AiLogPanel({
             />
           </label>
 
-          <div className="ai-speed-row">
-            <label htmlFor={speedId} className="ai-field-label">
-              Ritmo
-            </label>
-            <input
-              id={speedId}
-              type="range"
-              className="range-input ai-speed-slider"
-              min={20}
-              max={120}
-              step={5}
-              value={config.stepIntervalMs}
-              onChange={(e) => onChangeConfig({ stepIntervalMs: Number(e.target.value) })}
-            />
-            <span className="ai-speed-value tabular">{config.stepIntervalMs} ms</span>
-          </div>
+          {gameId !== 'breakout' && (
+            <div className="ai-speed-row">
+              <label htmlFor={speedId} className="ai-field-label">
+                Ritmo
+              </label>
+              <input
+                id={speedId}
+                type="range"
+                className="range-input ai-speed-slider"
+                min={20}
+                max={120}
+                step={5}
+                value={config.stepIntervalMs}
+                onChange={(e) => onChangeConfig({ stepIntervalMs: Number(e.target.value) })}
+              />
+              <span className="ai-speed-value tabular">{config.stepIntervalMs} ms</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -719,7 +763,11 @@ export function AiLogPanel({
                       ))}
                       {decision !== null && (
                         <span className="ai-goal-tag" data-goal={decision.goal}>
-                          {(gameId === 'snake' ? SNAKE_GOAL_LABEL : GOAL_LABEL)[decision.goal]}
+                          {(gameId === 'snake'
+                            ? SNAKE_GOAL_LABEL
+                            : gameId === 'breakout'
+                              ? BREAKOUT_GOAL_LABEL
+                              : GOAL_LABEL)[decision.goal]}
                         </span>
                       )}
                     </div>

@@ -1,18 +1,25 @@
 import {
   DECISIONS_MODEL,
   DEFAULT_AI_CONFIG,
+  GEMINI_DECISIONS_MODEL,
   type AiConfig,
   type AiDecision,
   type AiDecisionMetrics,
-  type AiGoal,
   type AiLogEntry,
-  type AiMoveProbability,
   type AiRuntimeStatus,
   type AiSnapshot,
   type AiTokenUsage,
   type LmStudioModelInfo,
 } from '../../ai/types';
 import type { GridPoint } from '../../engine/types';
+import {
+  extractEarlyIndexedMoveId,
+  fetchAiServerStatus,
+  fetchLmStudioCatalog,
+  parseIndexedDecision,
+  postDecisionsRequest,
+  runSseDecisionStream,
+} from '../../platform/aiTransport';
 import type {
   GenericAiDecideRequest,
   GenericAiGoalOption,
@@ -40,7 +47,6 @@ const MAX_ACTION_CHIPS = 12;
 const STREAM_EMIT_INTERVAL_MS = 70;
 const MIN_STEP_INTERVAL_MS = 10;
 const MAX_STEP_INTERVAL_MS = 500;
-const EARLY_MOVE_ID_PATTERN = /"moveId"\s*:\s*(\d+)(?=[,}\s])/;
 
 const BADGE_EMERALD = '#4ADE80';
 const BADGE_CYAN = '#22D3EE';
@@ -81,6 +87,7 @@ interface ActiveSnakeRouteTurn {
   readonly startedAt: number;
   readonly foodKey: string;
   readonly routes: readonly SnakeRoutePlan[];
+  readonly routeIds: ReadonlySet<number>;
   readonly abortController: AbortController;
   readonly isLmStudio: boolean;
   outputJsonText: string;
@@ -91,151 +98,11 @@ interface ActiveSnakeRouteTurn {
   usage: AiTokenUsage | null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
-function isAbortError(error: unknown): boolean {
-  if (error instanceof DOMException && error.name === 'AbortError') {
-    return true;
-  }
-  return error instanceof Error && error.name === 'AbortError';
-}
-
 function clampStepInterval(value: number): number {
   if (!Number.isFinite(value)) {
     return DEFAULT_AI_CONFIG.stepIntervalMs;
   }
   return Math.max(MIN_STEP_INTERVAL_MS, Math.min(MAX_STEP_INTERVAL_MS, Math.round(value)));
-}
-
-function normalizeGoal(value: unknown): AiGoal {
-  switch (value) {
-    case 'clear':
-    case 'stack':
-    case 'setup_tetris':
-    case 'survive':
-      return value;
-    default:
-      return 'stack';
-  }
-}
-
-function parseJsonLoose(input: string): unknown {
-  const withoutThink = input.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-  if (withoutThink.length === 0) {
-    return null;
-  }
-  try {
-    return JSON.parse(withoutThink);
-  } catch {
-    const start = withoutThink.indexOf('{');
-    const end = withoutThink.lastIndexOf('}');
-    if (start === -1 || end === -1 || end <= start) {
-      return null;
-    }
-    try {
-      return JSON.parse(withoutThink.slice(start, end + 1));
-    } catch {
-      return null;
-    }
-  }
-}
-
-function parseRouteDecision(
-  raw: unknown,
-  routes: readonly SnakeRoutePlan[],
-): AiDecision | null {
-  const parsed: unknown = typeof raw === 'string' ? parseJsonLoose(raw) : raw;
-  if (!isRecord(parsed)) {
-    return null;
-  }
-  const moveId = parsed.moveId;
-  if (typeof moveId !== 'number' || !Number.isInteger(moveId)) {
-    return null;
-  }
-  if (!routes.some((route) => route.id === moveId)) {
-    return null;
-  }
-  const goal = normalizeGoal(parsed.goal);
-  const rawReason = parsed.reason;
-  const trimmedReason = typeof rawReason === 'string' ? rawReason.trim() : '';
-  return {
-    moveId,
-    goal,
-    reason: trimmedReason.length > 0 ? trimmedReason : 'Rota selecionada.',
-  };
-}
-
-function extractEarlyRouteId(
-  partialJson: string,
-  routes: readonly SnakeRoutePlan[],
-): number | null {
-  const match = EARLY_MOVE_ID_PATTERN.exec(partialJson);
-  const digits = match?.[1];
-  if (digits === undefined) {
-    return null;
-  }
-  const moveId = Number.parseInt(digits, 10);
-  if (!Number.isSafeInteger(moveId)) {
-    return null;
-  }
-  return routes.some((route) => route.id === moveId) ? moveId : null;
-}
-
-function parseTokenUsage(raw: unknown): AiTokenUsage | null {
-  if (!isRecord(raw)) {
-    return null;
-  }
-  if (!isFiniteNumber(raw.input) || !isFiniteNumber(raw.output)) {
-    return null;
-  }
-  return {
-    input: Math.max(0, Math.round(raw.input)),
-    output: Math.max(0, Math.round(raw.output)),
-  };
-}
-
-function parseDecisionMetrics(raw: unknown): AiDecisionMetrics | null {
-  if (!isRecord(raw) || !isFiniteNumber(raw.confidence)) {
-    return null;
-  }
-  const dangerProbability =
-    raw.dangerProbability === null
-      ? null
-      : isFiniteNumber(raw.dangerProbability)
-        ? Math.max(0, Math.min(1, raw.dangerProbability))
-        : null;
-  const cachedTokens = isFiniteNumber(raw.cachedTokens)
-    ? Math.max(0, Math.round(raw.cachedTokens))
-    : 0;
-  const topProbabilities: AiMoveProbability[] = [];
-  if (Array.isArray(raw.topProbabilities)) {
-    for (const item of raw.topProbabilities) {
-      if (
-        isRecord(item) &&
-        isFiniteNumber(item.moveId) &&
-        typeof item.label === 'string' &&
-        isFiniteNumber(item.probability)
-      ) {
-        topProbabilities.push({
-          moveId: Math.round(item.moveId),
-          label: item.label,
-          probability: Math.max(0, Math.min(1, item.probability)),
-        });
-      }
-    }
-  }
-  return {
-    confidence: Math.max(0, Math.min(1, raw.confidence)),
-    dangerProbability,
-    cachedTokens,
-    topProbabilities,
-  };
 }
 
 function buildRouteActionLabels(directions: readonly SnakeDirection[]): readonly string[] {
@@ -293,7 +160,7 @@ export class SnakeAiController {
   private readonly engine: SnakeEngine;
   private readonly onTargetChange?: (target: SnakeAiTarget | null) => void;
   private readonly listeners = new Set<(snapshot: AiSnapshot) => void>();
-  private readonly unsubscribeEngine: () => void;
+  private unsubscribeEngine: (() => void) | null;
   private readonly finishingControllers = new Set<AbortController>();
 
   private config: AiConfig;
@@ -302,6 +169,8 @@ export class SnakeAiController {
   private status: AiRuntimeStatus = 'idle';
   private serverConfigured = false;
   private serverDefaultModel: string = DEFAULT_AI_CONFIG.model;
+  private geminiConfigured = false;
+  private geminiDecisionsModel: string = GEMINI_DECISIONS_MODEL;
   private lmStudioOnline = false;
   private lmStudioModels: readonly string[] = [];
   private lmStudioModelDetails: readonly LmStudioModelInfo[] = [];
@@ -473,119 +342,54 @@ export class SnakeAiController {
     if (this.disposed) {
       return;
     }
-    try {
-      const response = await fetch('/api/ai/status', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok || this.disposed) {
-        return;
-      }
-      const data: unknown = await response.json();
-      if (!isRecord(data) || this.disposed) {
-        return;
-      }
-      const configured = typeof data.configured === 'boolean' ? data.configured : false;
-      const defaultModel =
-        typeof data.defaultModel === 'string' && data.defaultModel.trim().length > 0
-          ? data.defaultModel.trim()
-          : DEFAULT_AI_CONFIG.model;
-      const serverLmUrl =
-        typeof data.lmStudioUrl === 'string' && data.lmStudioUrl.trim().length > 0
-          ? data.lmStudioUrl.trim()
-          : this.config.lmStudioUrl;
-      const serverLmModel =
-        typeof data.lmStudioModel === 'string' && data.lmStudioModel.trim().length > 0
-          ? data.lmStudioModel.trim()
-          : this.config.lmStudioModel;
-
-      this.serverConfigured = configured;
-      this.serverDefaultModel = defaultModel;
-      this.config = {
-        ...this.config,
-        model: this.modelExplicitlySet ? this.config.model : defaultModel,
-        lmStudioUrl: serverLmUrl,
-        lmStudioModel: this.lmStudioModelExplicitlySet ? this.config.lmStudioModel : serverLmModel,
-      };
-      this.emitSnapshot(true);
-    } catch {
-      if (!this.disposed) {
-        this.serverConfigured = false;
-        this.emitSnapshot(true);
-      }
+    const result = await fetchAiServerStatus();
+    if (this.disposed) {
+      return;
     }
+    if (result === null) {
+      this.serverConfigured = false;
+      this.geminiConfigured = false;
+      this.emitSnapshot(true);
+      return;
+    }
+    this.serverConfigured = result.configured;
+    this.geminiConfigured = result.geminiConfigured;
+    this.geminiDecisionsModel = result.geminiDecisionsModel;
+    this.serverDefaultModel = result.defaultModel;
+    this.config = {
+      ...this.config,
+      model: this.modelExplicitlySet ? this.config.model : result.defaultModel,
+      lmStudioUrl: result.lmStudioUrl ?? this.config.lmStudioUrl,
+      lmStudioModel: this.lmStudioModelExplicitlySet
+        ? this.config.lmStudioModel
+        : (result.lmStudioModel ?? this.config.lmStudioModel),
+    };
+    this.emitSnapshot(true);
   }
 
   async refreshLmStudioModels(baseUrlOverride?: string): Promise<void> {
     if (this.disposed) {
       return;
     }
-    const targetUrl = (baseUrlOverride ?? this.config.lmStudioUrl).trim();
-    const query = targetUrl.length > 0 ? `?baseUrl=${encodeURIComponent(targetUrl)}` : '';
-    try {
-      const response = await fetch(`/api/ai/lmstudio/models${query}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      if (!response.ok || this.disposed) {
-        this.lmStudioOnline = false;
-        this.lmStudioModels = [];
-        this.lmStudioModelDetails = [];
-        this.emitSnapshot(true);
-        return;
-      }
-      const data: unknown = await response.json();
-      if (!isRecord(data) || this.disposed) {
-        return;
-      }
-      const online = data.online === true;
-      const models: string[] = [];
-      if (Array.isArray(data.models)) {
-        for (const item of data.models) {
-          if (typeof item === 'string' && item.trim().length > 0) {
-            models.push(item.trim());
-          }
-        }
-      }
-      const details: LmStudioModelInfo[] = [];
-      if (Array.isArray(data.modelDetails)) {
-        for (const item of data.modelDetails) {
-          if (isRecord(item) && typeof item.id === 'string' && item.id.trim().length > 0) {
-            details.push({
-              id: item.id.trim(),
-              type: typeof item.type === 'string' ? item.type.trim() : 'unknown',
-              state: typeof item.state === 'string' ? item.state.trim() : 'unknown',
-            });
-          }
-        }
-      }
-      this.lmStudioOnline = online;
-      this.lmStudioModels = models;
-      this.lmStudioModelDetails = details;
-
-      const preferred =
-        typeof data.preferredModel === 'string' && data.preferredModel.trim().length > 0
-          ? data.preferredModel.trim()
-          : null;
-      if (
-        online &&
-        preferred !== null &&
-        (!this.lmStudioModelExplicitlySet || this.config.lmStudioModel.trim().length === 0)
-      ) {
-        this.config = {
-          ...this.config,
-          lmStudioModel: preferred,
-        };
-      }
-      this.emitSnapshot(true);
-    } catch {
-      if (!this.disposed) {
-        this.lmStudioOnline = false;
-        this.lmStudioModels = [];
-        this.lmStudioModelDetails = [];
-        this.emitSnapshot(true);
-      }
+    const catalog = await fetchLmStudioCatalog(baseUrlOverride ?? this.config.lmStudioUrl);
+    if (this.disposed) {
+      return;
     }
+    this.lmStudioOnline = catalog.online;
+    this.lmStudioModels = catalog.models;
+    this.lmStudioModelDetails = catalog.modelDetails;
+
+    if (
+      catalog.online &&
+      catalog.preferredModel !== null &&
+      (!this.lmStudioModelExplicitlySet || this.config.lmStudioModel.trim().length === 0)
+    ) {
+      this.config = {
+        ...this.config,
+        lmStudioModel: catalog.preferredModel,
+      };
+    }
+    this.emitSnapshot(true);
   }
 
   update(_deltaMs: number): void {
@@ -719,12 +523,21 @@ export class SnakeAiController {
     }
   }
 
+  attach(): void {
+    if (!this.disposed) {
+      return;
+    }
+    this.disposed = false;
+    this.unsubscribeEngine = this.engine.subscribe(this.handleEngineEvent);
+  }
+
   dispose(): void {
     if (this.disposed) {
       return;
     }
     this.disposed = true;
-    this.unsubscribeEngine();
+    this.unsubscribeEngine?.();
+    this.unsubscribeEngine = null;
     this.cancelActiveTurn(false);
     this.clearPlannedRoute();
     for (const controller of this.finishingControllers) {
@@ -825,11 +638,13 @@ export class SnakeAiController {
     const modelLabel =
       provider === 'decisions'
         ? DECISIONS_MODEL
-        : provider === 'lmstudio'
-          ? this.config.lmStudioModel
-          : provider === 'local'
-            ? 'bfs-route-v2'
-            : this.config.model;
+        : provider === 'gemini'
+          ? this.geminiDecisionsModel
+          : provider === 'lmstudio'
+            ? this.config.lmStudioModel
+            : provider === 'local'
+              ? 'bfs-route-v2'
+              : this.config.model;
 
     const firstRoute = routes[0];
     const initialDir = firstRoute?.directions[0] ?? frame.direction;
@@ -865,6 +680,7 @@ export class SnakeAiController {
       startedAt,
       foodKey: getFoodKey(frame),
       routes,
+      routeIds: new Set(routes.map((route) => route.id)),
       abortController: new AbortController(),
       isLmStudio: provider === 'lmstudio',
       outputJsonText: '',
@@ -922,9 +738,11 @@ export class SnakeAiController {
       model:
         provider === 'decisions'
           ? DECISIONS_MODEL
-          : provider === 'lmstudio'
-            ? this.config.lmStudioModel
-            : this.config.model,
+          : provider === 'gemini'
+            ? this.geminiDecisionsModel
+            : provider === 'lmstudio'
+              ? this.config.lmStudioModel
+              : this.config.model,
       baseUrl: provider === 'lmstudio' ? this.config.lmStudioUrl : undefined,
       reasoningEffort: this.config.reasoningEffort,
       turn: turn.turnNumber,
@@ -936,7 +754,24 @@ export class SnakeAiController {
     };
 
     if (provider === 'decisions') {
-      void this.runDecisionsRequest(turn, payload);
+      void this.runDecisionsRequest(
+        turn,
+        payload,
+        '/api/ai/decisions',
+        DECISIONS_MODEL,
+        'OpenAI Decisions',
+      );
+      return;
+    }
+
+    if (provider === 'gemini') {
+      void this.runDecisionsRequest(
+        turn,
+        payload,
+        '/api/ai/gemini/decisions',
+        this.geminiDecisionsModel,
+        'Gemini Decisions',
+      );
       return;
     }
 
@@ -1007,52 +842,33 @@ export class SnakeAiController {
   private async runDecisionsRequest(
     turn: ActiveSnakeRouteTurn,
     payload: GenericAiDecideRequest,
+    endpoint: string,
+    defaultModel: string,
+    providerLabel: string,
   ): Promise<void> {
     try {
-      const response = await fetch('/api/ai/decisions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(payload),
-        signal: turn.abortController.signal,
+      const result = await postDecisionsRequest(payload, turn.abortController.signal, {
+        endpoint,
+        defaultModel,
+        providerLabel,
       });
-
       if (this.disposed || turn.abortController.signal.aborted || turn.settled) {
         return;
       }
-
-      if (!response.ok) {
-        let message = `Erro HTTP ${response.status} ao consultar OpenAI Decisions`;
-        try {
-          const errorJson: unknown = await response.json();
-          if (
-            isRecord(errorJson) &&
-            typeof errorJson.error === 'string' &&
-            errorJson.error.trim().length > 0
-          ) {
-            message = errorJson.error.trim();
-          }
-        } catch {
-          message = `Erro HTTP ${response.status} ao consultar OpenAI Decisions`;
+      if (!result.ok) {
+        if (!result.aborted) {
+          this.handleTurnError(turn, result.error);
         }
-        this.handleTurnError(turn, message);
         return;
       }
 
-      const rawData: unknown = await response.json();
-      if (this.disposed || turn.abortController.signal.aborted || turn.settled) {
-        return;
-      }
-      if (!isRecord(rawData)) {
-        this.handleTurnError(turn, 'Resposta inválida da OpenAI Decisions API');
-        return;
-      }
-
-      const parsedDecision = parseRouteDecision(rawData.decision, turn.routes);
+      const parsedDecision = parseIndexedDecision(
+        result.data.rawDecision,
+        turn.routeIds,
+        'Rota selecionada.',
+      );
       if (parsedDecision === null) {
-        this.handleTurnError(turn, 'OpenAI Decisions retornou rota fora da lista');
+        this.handleTurnError(turn, `${providerLabel} retornou rota fora da lista`);
         return;
       }
 
@@ -1062,18 +878,12 @@ export class SnakeAiController {
         return;
       }
 
-      const metrics = parseDecisionMetrics(rawData.metrics);
-      const usage = parseTokenUsage(rawData.usage);
-      const modelUsed =
-        typeof rawData.model === 'string' && rawData.model.trim().length > 0
-          ? rawData.model.trim()
-          : DECISIONS_MODEL;
-
-      const latencyMs = Math.max(1, Math.round(performance.now() - turn.startedAt));
-      if (usage !== null) {
+      const latencyMs =
+        result.data.latencyMs ?? Math.max(1, Math.round(performance.now() - turn.startedAt));
+      if (result.data.usage !== null) {
         this.totalTokens = {
-          input: this.totalTokens.input + usage.input,
-          output: this.totalTokens.output + usage.output,
+          input: this.totalTokens.input + result.data.usage.input,
+          output: this.totalTokens.output + result.data.usage.output,
         };
       }
       this.latencySumMs += latencyMs;
@@ -1092,26 +902,17 @@ export class SnakeAiController {
 
       this.updateLogEntry(turn.logId, (entry) => ({
         ...entry,
-        model: modelUsed,
+        model: result.data.model,
         status: 'done',
         latencyMs,
-        tokens: usage,
+        tokens: result.data.usage,
         decision: parsedDecision,
-        metrics,
+        metrics: result.data.metrics,
         streamText: parsedDecision.reason,
       }));
 
       this.syncAutoStepPause();
       this.emitSnapshot(true);
-    } catch (error: unknown) {
-      if (this.disposed || turn.abortController.signal.aborted || isAbortError(error)) {
-        return;
-      }
-      const message =
-        error instanceof Error && error.message.length > 0
-          ? error.message
-          : 'Erro de rede ao consultar OpenAI Decisions API';
-      this.handleTurnError(turn, message);
     } finally {
       this.finishingControllers.delete(turn.abortController);
     }
@@ -1126,195 +927,65 @@ export class SnakeAiController {
       this.finishingControllers.add(turn.abortController);
     }
     try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-        },
-        body: JSON.stringify(payload),
-        signal: turn.abortController.signal,
-      });
-
-      if (this.disposed || turn.abortController.signal.aborted || turn.settled) {
-        return;
-      }
-
-      if (!response.ok) {
-        let message = `Erro HTTP ${response.status} ao consultar IA`;
-        try {
-          const errorJson: unknown = await response.json();
-          if (
-            isRecord(errorJson) &&
-            typeof errorJson.error === 'string' &&
-            errorJson.error.trim().length > 0
-          ) {
-            message = errorJson.error.trim();
-          }
-        } catch {
-          message = `Erro HTTP ${response.status} ao consultar IA`;
-        }
-        this.handleTurnError(turn, message);
-        return;
-      }
-
-      if (response.body === null) {
-        this.handleTurnError(turn, 'Stream SSE indisponível na resposta do servidor');
-        return;
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-
-      try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done || this.disposed || turn.abortController.signal.aborted) {
-            break;
-          }
-          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
-          let separatorIndex = buffer.indexOf('\n\n');
-          while (separatorIndex !== -1) {
-            const rawFrame = buffer.slice(0, separatorIndex);
-            buffer = buffer.slice(separatorIndex + 2);
-            if (rawFrame.trim().length > 0) {
-              this.processSseFrame(turn, rawFrame);
-            }
-            separatorIndex = buffer.indexOf('\n\n');
-          }
-        }
-
-        if (!this.disposed && !turn.abortController.signal.aborted) {
-          buffer += decoder.decode().replace(/\r\n/g, '\n');
-          if (buffer.trim().length > 0) {
-            this.processSseFrame(turn, buffer);
-          }
-          if (!turn.streamCompleted && !turn.settled) {
-            if (turn.outputJsonText.length > 0) {
-              this.handleStreamDone(turn, turn.outputJsonText, turn.usage);
-            } else {
-              this.handleTurnError(turn, 'Conexão SSE encerrada sem rota');
-            }
-          }
-        }
-      } finally {
-        reader.releaseLock();
-      }
-    } catch (error: unknown) {
-      if (this.disposed || turn.abortController.signal.aborted || isAbortError(error)) {
-        return;
-      }
-      const message =
-        error instanceof Error && error.message.length > 0
-          ? error.message
-          : 'Erro de rede ao conectar com o servidor da IA';
-      this.handleTurnError(turn, message);
-    } finally {
-      this.finishingControllers.delete(turn.abortController);
-    }
-  }
-
-  private processSseFrame(turn: ActiveSnakeRouteTurn, rawFrame: string): void {
-    if (this.disposed || turn.abortController.signal.aborted || turn.settled) {
-      return;
-    }
-
-    const lines = rawFrame.split('\n');
-    let eventName = 'message';
-    const dataLines: string[] = [];
-
-    for (const line of lines) {
-      if (line.startsWith('event:')) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-
-    if (dataLines.length === 0) {
-      return;
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(dataLines.join('\n'));
-    } catch {
-      return;
-    }
-
-    if (!isRecord(parsed)) {
-      return;
-    }
-
-    if (eventName === 'delta') {
-      if (typeof parsed.delta === 'string' && parsed.delta.length > 0) {
-        turn.outputJsonText += parsed.delta;
-        this.updateLogEntry(turn.logId, (entry) => ({
-          ...entry,
-          streamText: turn.outputJsonText,
-        }));
-        if (turn.appliedRoute === null && this.activeTurn === turn) {
-          const earlyId = extractEarlyRouteId(turn.outputJsonText, turn.routes);
-          if (earlyId !== null) {
-            const matched = turn.routes.find((route) => route.id === earlyId);
-            if (matched !== undefined) {
-              this.applyRouteExecution(turn, matched);
-              if (this.activeTurn === turn) {
-                this.activeTurn = null;
-                this.finishingControllers.add(turn.abortController);
+      await runSseDecisionStream(endpoint, payload, turn.abortController.signal, {
+        shouldStop: () => this.disposed || turn.settled,
+        onDelta: (chunk) => {
+          turn.outputJsonText += chunk;
+          this.updateLogEntry(turn.logId, (entry) => ({
+            ...entry,
+            streamText: turn.outputJsonText,
+          }));
+          if (turn.appliedRoute === null && this.activeTurn === turn) {
+            const earlyId = extractEarlyIndexedMoveId(turn.outputJsonText, turn.routeIds);
+            if (earlyId !== null) {
+              const matched = turn.routes.find((route) => route.id === earlyId);
+              if (matched !== undefined) {
+                this.applyRouteExecution(turn, matched);
+                if (this.activeTurn === turn) {
+                  this.activeTurn = null;
+                  this.finishingControllers.add(turn.abortController);
+                }
               }
             }
           }
-        }
-        this.scheduleStreamNotify();
-      }
-      return;
-    }
-
-    if (eventName === 'reasoning') {
-      if (typeof parsed.delta === 'string' && parsed.delta.length > 0) {
-        turn.reasoningText += parsed.delta;
-        if (turn.outputJsonText.length === 0) {
-          this.updateLogEntry(turn.logId, (entry) => ({
-            ...entry,
-            streamText: turn.reasoningText,
-          }));
           this.scheduleStreamNotify();
-        }
-      }
-      return;
-    }
-
-    if (eventName === 'usage') {
-      const usage = parseTokenUsage(parsed);
-      if (usage !== null) {
-        turn.usage = usage;
-      }
-      return;
-    }
-
-    if (eventName === 'done') {
-      const text =
-        typeof parsed.text === 'string' && parsed.text.length > 0
-          ? parsed.text
-          : turn.outputJsonText;
-      const usage = parseTokenUsage(parsed.usage) ?? turn.usage;
-      const modelOverride =
-        typeof parsed.model === 'string' && parsed.model.trim().length > 0
-          ? parsed.model.trim()
-          : undefined;
-      const metricsOverride = parseDecisionMetrics(parsed.metrics) ?? undefined;
-      this.handleStreamDone(turn, text, usage, modelOverride, metricsOverride);
-      return;
-    }
-
-    if (eventName === 'error') {
-      const message =
-        typeof parsed.message === 'string' && parsed.message.trim().length > 0
-          ? parsed.message.trim()
-          : 'Erro retornado pela IA';
-      this.handleTurnError(turn, message);
+        },
+        onReasoning: (chunk) => {
+          turn.reasoningText += chunk;
+          if (turn.outputJsonText.length === 0) {
+            this.updateLogEntry(turn.logId, (entry) => ({
+              ...entry,
+              streamText: turn.reasoningText,
+            }));
+            this.scheduleStreamNotify();
+          }
+        },
+        onUsage: (usage) => {
+          turn.usage = usage;
+        },
+        onDone: (done) => {
+          const text = done.text ?? turn.outputJsonText;
+          this.handleStreamDone(
+            turn,
+            text,
+            done.usage ?? turn.usage,
+            done.model,
+            done.metrics,
+          );
+        },
+        onError: (message) => {
+          this.handleTurnError(turn, message);
+        },
+        onStreamEndWithoutDone: () => {
+          if (turn.outputJsonText.length > 0) {
+            this.handleStreamDone(turn, turn.outputJsonText, turn.usage);
+          } else {
+            this.handleTurnError(turn, 'Conexão SSE encerrada sem rota');
+          }
+        },
+      });
+    } finally {
+      this.finishingControllers.delete(turn.abortController);
     }
   }
 
@@ -1339,7 +1010,7 @@ export class SnakeAiController {
       };
     }
 
-    const parsedDecision = parseRouteDecision(finalText, turn.routes);
+    const parsedDecision = parseIndexedDecision(finalText, turn.routeIds, 'Rota selecionada.');
     if (parsedDecision === null && turn.appliedRoute === null) {
       this.handleTurnError(turn, 'Resposta da IA inválida ou fora da lista de rotas');
       return;
@@ -1508,6 +1179,8 @@ export class SnakeAiController {
       status: this.status,
       serverConfigured: this.serverConfigured,
       serverDefaultModel: this.serverDefaultModel,
+      geminiConfigured: this.geminiConfigured,
+      geminiDecisionsModel: this.geminiDecisionsModel,
       lmStudioOnline: this.lmStudioOnline,
       lmStudioModels: this.lmStudioModels,
       lmStudioModelDetails: this.lmStudioModelDetails,

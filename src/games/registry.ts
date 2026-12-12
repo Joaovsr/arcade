@@ -1,4 +1,4 @@
-import type { GameId, GameMeta } from '../platform/types';
+import type { GameId, GameMeta, UpcomingGameMeta } from '../platform/types';
 import { BOARD_COLS, BOARD_VISIBLE_ROWS } from '../engine/types';
 import { SNAKE_COLS, SNAKE_ROWS } from './snake/types';
 
@@ -7,17 +7,61 @@ export const GAME_REGISTRY: readonly GameMeta[] = [
     id: 'tetris',
     name: 'Tetris',
     wordmark: 'TETRIS',
-    tagline: 'Precisão clássica em uma grade minimalista.',
+    tagline: 'Empilhamento de precisão com rotação SRS, 7-bag e agente IA em tempo real.',
     boardCols: BOARD_COLS,
     boardRows: BOARD_VISIBLE_ROWS,
+    gridLabel: '10×20',
+    aiCapability: 'IA peça a peça',
+    accentColor: '#A78BFA',
   },
   {
     id: 'snake',
     name: 'Snake',
     wordmark: 'SNAKE',
-    tagline: 'Velocidade progressiva e controle cirúrgico em 18×18.',
+    tagline: 'Velocidade progressiva em grade 18×18 com planejamento de rotas completas por IA.',
     boardCols: SNAKE_COLS,
     boardRows: SNAKE_ROWS,
+    gridLabel: '18×18',
+    aiCapability: 'IA por rota completa',
+    accentColor: '#22D3EE',
+  },
+  {
+    id: 'breakout',
+    name: 'Breakout',
+    wordmark: 'BREAKOUT',
+    tagline: 'Quebrador de tijolos com física de ângulos, fases e mira preditiva por IA.',
+    boardCols: 12,
+    boardRows: 16,
+    gridLabel: 'Arcade',
+    aiCapability: 'IA por trajetória',
+    accentColor: '#F59E0B',
+  },
+];
+
+export const UPCOMING_GAMES: readonly UpcomingGameMeta[] = [
+  {
+    id: 'pong',
+    name: 'Pong',
+    localName: 'Duelo de reflexo',
+    tagline: 'Partidas rápidas contra IA adaptativa com spin e velocidade crescente.',
+    gridLabel: '1v1',
+    accentColor: '#22D3EE',
+  },
+  {
+    id: '2048',
+    name: '2048',
+    localName: 'Fusão numérica',
+    tagline: 'Combine potências de dois em uma grade 4×4 sem travar o tabuleiro.',
+    gridLabel: '4×4',
+    accentColor: '#34D399',
+  },
+  {
+    id: 'invaders',
+    name: 'Space Invaders',
+    localName: 'Defesa espacial',
+    tagline: 'Ondas sincronizadas, escudos destrutíveis e disparos precisos.',
+    gridLabel: 'Wave',
+    accentColor: '#F472B6',
   },
 ];
 

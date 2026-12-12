@@ -1,10 +1,11 @@
 import type { ActivePiece, BoardGrid, GameAction, PieceKind, Rotation } from '../engine/types';
 
-export type AiProvider = 'decisions' | 'responses' | 'lmstudio' | 'local';
+export type AiProvider = 'decisions' | 'gemini' | 'responses' | 'lmstudio' | 'local';
 export type AiGoal = 'clear' | 'stack' | 'setup_tetris' | 'survive';
 export type AiReasoningEffort = 'minimal' | 'low' | 'medium';
 
 export const DECISIONS_MODEL = 'gpt-6-luna';
+export const GEMINI_DECISIONS_MODEL = 'gemini-decision-1';
 export const DEFAULT_LM_STUDIO_URL = 'http://127.0.0.1:1234';
 export const DEFAULT_LM_STUDIO_MODEL = 'jebadiah-4b-v2';
 
@@ -104,6 +105,8 @@ export interface AiSnapshot {
   readonly status: AiRuntimeStatus;
   readonly serverConfigured: boolean;
   readonly serverDefaultModel: string;
+  readonly geminiConfigured?: boolean;
+  readonly geminiDecisionsModel?: string;
   readonly lmStudioOnline: boolean;
   readonly lmStudioModels: readonly string[];
   readonly lmStudioModelDetails?: readonly LmStudioModelInfo[];

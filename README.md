@@ -1,6 +1,6 @@
 # TETRIS.
 
-Jogo de Tetris moderno, responsivo para desktop e celular, com motor Guideline em TypeScript puro, renderização em Canvas 2D HiDPI, áudio procedural em Web Audio API e agente de IA em tempo real conectado à **OpenAI Decisions API (`gpt-6-luna`)**, **OpenAI Responses API** e **LM Studio** local (`jebadiah-4b-v2`).
+Jogo de Tetris moderno, responsivo para desktop e celular, com motor Guideline em TypeScript puro, renderização em Canvas 2D HiDPI, áudio procedural em Web Audio API e agente de IA em tempo real conectado à **OpenAI Decisions API (`gpt-6-luna`)**, **Gemini Decisions API (`gemini-decision-1`)**, **OpenAI Responses API** e **LM Studio** local (`jebadiah-4b-v2`).
 
 ![Interface desktop do TETRIS.](./docs/screenshots/desktop-gameplay.png)
 
@@ -23,6 +23,7 @@ O botão **IA** no cabeçalho abre o painel de decisões ao vivo. A cada peça, 
 | Provedor | Endpoint e modelo | Como funciona |
 | --- | --- | --- |
 | **OpenAI Decisions** | `POST /v1/decisions` com `gpt-6-luna` | Avalia três perguntas tipadas (`best_move`, `strategy_goal` e `board_danger`) em uma chamada com `output_tokens: 0`, prompt caching explícito e barras de probabilidade calibradas no log. |
+| **Gemini Decisions** | `POST /v1beta/decisions` com `gemini-decision-1` | Integração direta com a [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) avaliando `best_move` (`choice`), `strategy_goal` (`choice`) e `board_danger` (`noul`) em uma única passagem com `0 output tokens` e probabilidades calibradas. |
 | **OpenAI Responses** | `POST /v1/responses` com `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-5-mini` ou slug customizado | Streaming SSE com `json_schema` estrito e execução antecipada assim que `moveId` chega no stream. |
 | **LM Studio (local)** | `http://127.0.0.1:1234/v1/chat/completions` (ex.: `jebadiah-4b-v2`) | Autodescoberta de modelos carregados, suporte a `reasoning_effort` (`Rápido`, `Baixo`, `Médio`), serialização para GPU local de slot único e extração de blocos `<think>`. |
 | **Local (heurístico)** | Execução 100% no navegador (`heuristic-v1`) | Avalia linhas limpas, buracos, altura e relevo sem chamadas externas e exibe probabilidades softmax para testes sem custo. |
@@ -50,7 +51,7 @@ npm run dev
 
 Abra o endereço exibido pelo Vite (padrão `http://localhost:5173`).
 
-### Configurar OpenAI e LM Studio
+### Configurar OpenAI, Gemini e LM Studio
 
 Copie `.env.example` para `.env.local` na raiz do projeto:
 
@@ -63,11 +64,14 @@ Edite `.env.local` com a sua chave (o arquivo é ignorado pelo Git):
 ```env
 OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-6.1-terra
+GEMINI_API_KEY=AIza...
+GEMINI_DECISIONS_MODEL=gemini-decision-1
 LM_STUDIO_URL=http://127.0.0.1:1234
 LM_STUDIO_MODEL=jebadiah-4b-v2
 ```
 
 - **OpenAI Decisions (`gpt-6-luna`)** e **OpenAI Responses**: funcionam automaticamente após reiniciar o `npm run dev` com `OPENAI_API_KEY` definida.
+- **Gemini Decisions (`gemini-decision-1`)**: funciona automaticamente após reiniciar o `npm run dev` com `GEMINI_API_KEY` (ou `GOOGLE_API_KEY`) definida.
 - **LM Studio**: carregue o modelo (por exemplo `jebadiah-4b-v2`), inicie o **Local Server** na porta `1234`, abra a aba **LM Studio** no painel de IA e clique em **Atualizar**.
 
 ### Scripts disponíveis

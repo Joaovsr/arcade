@@ -4,13 +4,17 @@ import { extractEarlyMoveId, parseDecision } from '../../src/ai/parseDecision';
 import type { AiDecideRequest } from '../../src/ai/types';
 import type { BoardGrid } from '../../src/engine/types';
 import {
+  buildGeminiGenericDecisionsPayload,
+  buildGeminiTetrisDecisionsPayload,
   buildLmStudioTetrisPrompt,
   formatCompactInput,
   formatPlacementCells,
   formatTetrisBoardOverview,
   formatTetrisCandidateLine,
   normalizeLmStudioCatalog,
+  parseGeminiDecisionsResponse,
   pickPreferredLmStudioModel,
+  sanitizeErrorMessage,
 } from '../openaiProxy';
 
 function createEmptyGrid(): BoardGrid {
@@ -171,5 +175,154 @@ describe('LLM prompt sanitization and neutral spatial preview', () => {
       'jebadiah-4b-v2',
     ]);
     expect(pickPreferredLmStudioModel(catalog, 'jebadiah-4b-v2')).toBe('laya');
+  });
+
+  it('builds Gemini Decisions API payloads for Tetris and generic games using choice/noul questions', () => {
+    const tetrisPayload = buildGeminiTetrisDecisionsPayload(sampleRequest);
+    expect(tetrisPayload.model).toBe('gemini-decision-1');
+    expect(tetrisPayload.input).toContain('Contorno (alturas c0..c9):');
+    expect(tetrisPayload.input).not.toMatch(/hScore|holesDelta|heuristicScore/);
+    expect(tetrisPayload.questions.best_move.type).toBe('choice');
+    expect(Object.keys(tetrisPayload.questions.best_move.criteria)).toEqual(['move_1', 'move_2']);
+    expect(tetrisPayload.questions.best_move.criteria.move_2).toContain('HOLD→I');
+    expect(tetrisPayload.questions.strategy_goal.type).toBe('choice');
+    expect(Object.keys(tetrisPayload.questions.strategy_goal.criteria)).toEqual([
+      'clear',
+      'setup_tetris',
+      'stack',
+      'survive',
+    ]);
+    expect(tetrisPayload.questions.board_danger.type).toBe('noul');
+
+    const genericPayload = buildGeminiGenericDecisionsPayload({
+      gameId: 'snake',
+      model: 'gemini-decision-1',
+      reasoningEffort: 'minimal',
+      turn: 3,
+      systemGuide: 'You are a Snake AI.',
+      stateSummary: 'Grid state here',
+      dangerInstruction: 'Is the snake trapped?',
+      goals: [
+        { value: 'clear', description: 'Eat apple' },
+        { value: 'survive', description: 'Avoid trap' },
+      ],
+      options: [
+        { id: 10, label: 'Rota 10', description: 'seq=2→ end=(5,4)' },
+        { id: 20, label: 'Rota 20', description: 'seq=1↓ 2→ end=(5,5)' },
+      ],
+    });
+    expect(genericPayload.model).toBe('gemini-decision-1');
+    expect(genericPayload.questions.best_move.criteria).toEqual({
+      move_10: 'Rota 10: seq=2→ end=(5,4)',
+      move_20: 'Rota 20: seq=1↓ 2→ end=(5,5)',
+    });
+    expect(genericPayload.questions.board_danger).toEqual({
+      type: 'noul',
+      instructions: 'Is the snake trapped?',
+    });
+  });
+
+  it('parses Gemini Decisions API responses with choice probabilities, noul risk, and zero output tokens', () => {
+    const labels = new Map<number, string>([
+      [1, 'T C4 R0'],
+      [2, 'Hold I C10 R1 +4L'],
+      [3, 'T C1 R1'],
+    ]);
+
+    const parsed = parseGeminiDecisionsResponse(
+      {
+        model: 'gemini-decision-1',
+        answers: {
+          best_move: {
+            choice: 'move_2',
+            confidence: 0.87,
+            probabilities: {
+              move_1: 0.08,
+              move_2: 0.87,
+              move_3: 0.05,
+            },
+          },
+          strategy_goal: {
+            choice: 'clear',
+            confidence: 0.92,
+            probabilities: {
+              clear: 0.92,
+              stack: 0.08,
+            },
+          },
+          board_danger: {
+            noul: 0.14,
+            confidence: 0.86,
+          },
+        },
+        usage: {
+          total_input_tokens: 740,
+          total_cached_tokens: 120,
+          total_output_tokens: 0,
+        },
+      },
+      labels,
+    );
+
+    expect(parsed).toEqual({
+      ok: true,
+      model: 'gemini-decision-1',
+      chosenId: 2,
+      confidence: 0.87,
+      topProbabilities: [
+        { moveId: 2, label: 'Hold I C10 R1 +4L', probability: 0.87 },
+        { moveId: 1, label: 'T C4 R0', probability: 0.08 },
+        { moveId: 3, label: 'T C1 R1', probability: 0.05 },
+      ],
+      goal: 'clear',
+      dangerProbability: 0.14,
+      usage: { input: 740, output: 0 },
+      cachedTokens: 120,
+    });
+
+    const fallbackParsed = parseGeminiDecisionsResponse(
+      {
+        answers: {
+          best_move: {
+            selected_option: 'move_1',
+            probabilities: { move_1: 0.65, move_2: 0.35 },
+          },
+          board_danger: {
+            noul: 0.72,
+          },
+        },
+        usageMetadata: {
+          inputTokenCount: 512,
+          outputTokenCount: 0,
+        },
+      },
+      labels,
+    );
+    expect(fallbackParsed.ok).toBe(true);
+    if (fallbackParsed.ok) {
+      expect(fallbackParsed.chosenId).toBe(1);
+      expect(fallbackParsed.confidence).toBe(0.65);
+      expect(fallbackParsed.dangerProbability).toBe(0.72);
+      expect(fallbackParsed.usage).toEqual({ input: 512, output: 0 });
+    }
+
+    const invalid = parseGeminiDecisionsResponse(
+      {
+        answers: {
+          best_move: {
+            choice: 'move_999',
+          },
+        },
+      },
+      labels,
+    );
+    expect(invalid.ok).toBe(false);
+  });
+
+  it('redacts both OpenAI and Google AI Studio API keys in error messages', () => {
+    expect(sanitizeErrorMessage('Bad key sk-proj-1234567890abcdef')).toBe('Bad key [redacted]');
+    expect(sanitizeErrorMessage('Bad key AIzaSyD-1234567890abcdef123456')).toBe(
+      'Bad key [redacted]',
+    );
   });
 });

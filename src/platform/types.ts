@@ -1,7 +1,10 @@
 import type { AiGoal, AiReasoningEffort } from '../ai/types';
 
-export const GAME_IDS = ['tetris', 'snake'] as const;
+export const GAME_IDS = ['tetris', 'snake', 'breakout'] as const;
 export type GameId = (typeof GAME_IDS)[number];
+export type AppView = 'home' | GameId;
+
+export type UpcomingGameId = 'pong' | '2048' | 'invaders';
 
 export interface GameMeta {
   readonly id: GameId;
@@ -10,6 +13,18 @@ export interface GameMeta {
   readonly tagline: string;
   readonly boardCols: number;
   readonly boardRows: number;
+  readonly gridLabel: string;
+  readonly aiCapability: string;
+  readonly accentColor: string;
+}
+
+export interface UpcomingGameMeta {
+  readonly id: UpcomingGameId;
+  readonly name: string;
+  readonly localName: string;
+  readonly tagline: string;
+  readonly gridLabel: string;
+  readonly accentColor: string;
 }
 
 export type SoundCue =

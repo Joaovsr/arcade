@@ -22,8 +22,11 @@ export function loadActiveGameId(): GameId {
       return 'tetris';
     }
     const raw = window.localStorage.getItem(ACTIVE_GAME_STORAGE_KEY);
-    if (raw !== null && GAME_IDS.some((id) => id === raw)) {
-      return raw === 'snake' ? 'snake' : 'tetris';
+    if (raw !== null) {
+      const matched = GAME_IDS.find((id) => id === raw);
+      if (matched !== undefined) {
+        return matched;
+      }
     }
     return 'tetris';
   } catch {
