@@ -14,20 +14,22 @@ import { useArcadeAi } from './useArcadeAi';
 
 const games = {
   pong: {
-    Engine: Rally, level: 'Rebotes', secondary: 'CPU', action: 'Sacar',
+    Engine: Rally, secondary: 'CPU', action: 'Sacar',
     guide: 'Marque 9 pontos. Mova a raquete ao rebater para dar efeito. O portal dourado dobra o valor da jogada.',
   },
   '2048': {
-    Engine: Fusion, level: 'Maior', secondary: 'Jogadas', action: 'Deslizar',
+    Engine: Fusion, secondary: 'Jogadas', action: 'Deslizar',
     guide: 'Deslize para unir números iguais até formar 2048. Fusões em jogadas seguidas multiplicam seus pontos.',
   },
   invaders: {
-    Engine: Orbit, level: 'Onda', secondary: 'Vidas', action: 'Disparar',
+    Engine: Orbit, secondary: 'Vidas', action: 'Disparar',
     guide: 'Elimine os drones e desvie dos pulsos rosa. Segure para disparar. Os escudos voltam a cada onda.',
   },
 };
 const format = new Intl.NumberFormat('pt-BR').format;
-const directions = { left: '←', up: '↑', down: '↓', right: '→' };
+const directions = {
+  left: ['←', 'Esquerda'], up: ['↑', 'Cima'], down: ['↓', 'Baixo'], right: ['→', 'Direita'],
+} as const;
 type Direction = keyof typeof directions;
 const keys: Record<string, Direction> = {
   ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
@@ -54,18 +56,18 @@ export default function ArcadeScreen(props: GameScreenProps & { gameId: keyof ty
   const { score, level, secondary } = game;
   const docked = game.id === 'pong' && game.docked;
   const stats = { score, level, secondaryLabel: rules.secondary, secondaryValue: secondary };
-  const metrics = [['Pontos', score], [rules.level, level], [rules.secondary, secondary],
+  const metrics = [['Pontos', score], [meta.levelLabel ?? 'Nível', level], [rules.secondary, secondary],
     ...(game.id === '2048' ? [['Próxima', game.next], ['Combo', game.combo]] as const : []),
   ] as const;
   const record = Math.max(highScore.bestScore, score);
 
-  function start() {
+  function start(restart = false) {
     props.onUnlockAudio();
-    if (phase.kind === 'paused') {
+    if (!restart && phase.kind === 'paused') {
       setPhase({ kind: 'playing' });
       return;
     }
-    if (playing) return;
+    if (playing && !restart) return;
     ai.reset();
     input.current = controls();
     if (phase.kind !== 'menu') setGame(new rules.Engine());
@@ -115,13 +117,15 @@ export default function ArcadeScreen(props: GameScreenProps & { gameId: keyof ty
 
   useEffect(() => {
     remoteHost.publishState({
-      view: gameId, phase: mapGamePhaseToRemote(phase.kind), ...stats,
+      view: gameId, phase: mapGamePhaseToRemote(phase.kind), score, level,
+      secondaryLabel: rules.secondary, secondaryValue: secondary,
       aiEnabled: enabled, ballDocked: docked,
     });
   }, [remoteHost, gameId, phase.kind, score, level, secondary, enabled, docked]);
 
   useEffect(() => {
     function suspend() { if (playing) pause(); }
+    function visibility() { if (document.hidden) suspend(); }
     function down(event: KeyboardEvent) {
       if (settingsOpen || isTextInputFocused() || event.altKey || event.ctrlKey || event.metaKey) return;
       const code = event.code;
@@ -149,12 +153,7 @@ export default function ArcadeScreen(props: GameScreenProps & { gameId: keyof ty
       if (command.kind === 'system') {
         if (command.action === 'pause') pause();
         if (command.action === 'start') start();
-        if (command.action === 'restart') {
-          ai.reset();
-          input.current = controls();
-          setGame(new rules.Engine());
-          setPhase({ kind: 'playing' });
-        }
+        if (command.action === 'restart') start(true);
       } else if (manual) {
         ai.manual();
         if (command.kind === 'snake-dir' && game.id === '2048') move(command.direction);
@@ -170,14 +169,14 @@ export default function ArcadeScreen(props: GameScreenProps & { gameId: keyof ty
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     window.addEventListener('blur', suspend);
-    document.addEventListener('visibilitychange', suspend);
+    document.addEventListener('visibilitychange', visibility);
     return () => {
       off();
       disconnect();
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', suspend);
-      document.removeEventListener('visibilitychange', suspend);
+      document.removeEventListener('visibilitychange', visibility);
     };
   }, [game, phase, enabled, settingsOpen, remoteHost, props.settings.keyBindings]);
 
@@ -207,12 +206,14 @@ export default function ArcadeScreen(props: GameScreenProps & { gameId: keyof ty
     }
     ctx.save();
     ctx.scale(cell / 30, cell / 30);
-    game.draw(ctx);
+    if (game.id === '2048') game.draw(ctx, props.reducedMotion);
+    else game.draw(ctx);
     ctx.restore();
   }
 
   function point(event: PointerEvent) {
     if (!manual || !(event.target instanceof HTMLCanvasElement)) return;
+    if (!event.isPrimary) return;
     if (event.type === 'pointerdown') {
       event.target.setPointerCapture(event.pointerId);
       swipe.current = { x: event.clientX, y: event.clientY };
@@ -236,7 +237,7 @@ export default function ArcadeScreen(props: GameScreenProps & { gameId: keyof ty
   const over = phase.kind === 'gameover';
   const confirm = phase.kind === 'confirm_restart';
   const overlay = playing ? (
-    docked && !enabled && <div className="breakout-launch-hint">Toque ou pressione Espaço para sacar</div>
+    docked && !enabled && <div className="breakout-launch-hint">Saque com toque ou Espaço</div>
   ) : (
     <div className="game-overlay">
       <section className="overlay-card" aria-live="polite">
@@ -256,7 +257,7 @@ export default function ArcadeScreen(props: GameScreenProps & { gameId: keyof ty
           </div>
         ) : <p className="overlay-subtitle">{confirm ? 'A partida atual será encerrada.' : rules.guide}</p>}
         <div className="overlay-actions">
-          <button type="button" className="btn btn-primary" onClick={start}>
+          <button type="button" className="btn btn-primary" onClick={() => start()}>
             <PlayIcon size={14} />
             {over ? 'Jogar novamente' : confirm ? 'Reiniciar' : phase.kind === 'paused' ? 'Continuar' : 'Jogar'}
           </button>
@@ -334,10 +335,17 @@ export default function ArcadeScreen(props: GameScreenProps & { gameId: keyof ty
       <div className="mobile-touch-tray">
         <div className="arcade-buttons">
           {(game.id === '2048' ? (['left', 'up', 'down', 'right'] as const) : (['left', 'right'] as const)).map(dir =>
-            <button key={dir} type="button" className="btn btn-secondary" disabled={!manual}
+            <button key={dir} type="button" aria-label={directions[dir][1]} className="btn btn-secondary" disabled={!manual}
               onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); move(dir); }}
               onLostPointerCapture={() => { input.current.axis = 0; }}
-              onClick={e => { if (!e.detail && game.id === '2048') move(dir); }}>{directions[dir]}</button>)}
+              onClick={e => {
+                if (e.detail) return;
+                if (game.id === '2048') move(dir);
+                else {
+                  ai.manual();
+                  input.current.target = game.x + (dir === 'left' ? -36 : 36);
+                }
+              }}>{directions[dir][0]}</button>)}
           {game.id !== '2048' && <button className="btn btn-primary" disabled={!manual}
             onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); fire(true); }}
             onLostPointerCapture={() => { input.current.fire = false; }}

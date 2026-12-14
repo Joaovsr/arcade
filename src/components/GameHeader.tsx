@@ -121,7 +121,7 @@ export function GameHeader({
           <span className="header-inline-value">{numberFormatter.format(stats.score)}</span>
         </div>
         <div className="header-inline-stat">
-          <span className="header-inline-label">Nv</span>
+          <span className="header-inline-label">{activeMeta.levelLabel ?? 'Nv'}</span>
           <span className="header-inline-value">{stats.level}</span>
         </div>
         <div className="header-inline-stat">

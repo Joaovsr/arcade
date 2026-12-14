@@ -38,6 +38,7 @@ export const GAME_REGISTRY: readonly GameMeta[] = [
   },
   {
     id: 'pong',
+    levelLabel: 'Rebotes',
     name: 'Rali Neon',
     wordmark: 'RALI NEON',
     boardCols: 12,
@@ -49,6 +50,7 @@ export const GAME_REGISTRY: readonly GameMeta[] = [
   },
   {
     id: '2048',
+    levelLabel: 'Maior',
     name: 'Fusão 2048',
     wordmark: 'FUSÃO 2048',
     boardCols: 12,
@@ -60,6 +62,7 @@ export const GAME_REGISTRY: readonly GameMeta[] = [
   },
   {
     id: 'invaders',
+    levelLabel: 'Onda',
     name: 'Órbita',
     wordmark: 'ÓRBITA',
     boardCols: 12,

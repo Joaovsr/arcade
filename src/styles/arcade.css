@@ -25,6 +25,8 @@
 }
 
 .arcade-shell .overlay-card { max-width: 310px; }
+.arcade-shell .breakout-launch-hint { line-height: 1.35; }
+.arcade-shell .score-grid { row-gap: 12px; }
 .arcade-shell .overlay-title { font-size: 24px; }
 .arcade-shell .record-value { display: flex; align-items: center; gap: 6px; }
 .arcade-shell .mobile-hud-stats { width: 100%; justify-content: space-around; }
@@ -40,7 +42,7 @@
   .arcade-shell .overlay-card { padding: 12px; gap: 8px; }
 }
 
-.remote-deck:has(.remote-home-launcher) { overflow-y: auto; touch-action: pan-y; }
+.remote-deck:has(.remote-home-launcher) { overflow-y: auto; touch-action: pan-y; justify-content: safe center; }
 .remote-launcher-grid { display: grid; grid-template-columns: 1fr 1fr; }
 .remote-launcher-card { padding: 10px; }
 @media (orientation: landscape) {

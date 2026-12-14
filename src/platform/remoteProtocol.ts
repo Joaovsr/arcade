@@ -173,7 +173,7 @@ export function parseRemoteHostState(value: unknown): RemoteHostState | null {
     view,
     phase: phase as RemoteHostPhase,
     score: Math.max(0, Math.round(score)),
-    level: Math.max(1, Math.round(level)),
+    level: Math.max(view === 'pong' ? 0 : 1, Math.round(level)),
     secondaryLabel: secondaryLabel.slice(0, 24),
     secondaryValue: Math.max(0, Math.round(secondaryValue)),
     aiEnabled,

@@ -12,6 +12,7 @@ export interface GameMeta {
   readonly boardCols: number;
   readonly boardRows: number;
   readonly gridLabel: string;
+  readonly levelLabel?: string;
   readonly aiCapability: string;
   readonly accentColor: string;
 }

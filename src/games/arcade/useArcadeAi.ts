@@ -64,12 +64,12 @@ export function useArcadeAi() {
   async function request(game: ArcadeGame) {
     const state = pilot.current;
     state.turn = game.turn;
+    const startedAt = performance.now();
     const choices = game.choices();
     if (!choices.length) return;
     const controller = new AbortController();
     state.pending = controller;
     const id = ++sequence.current;
-    const startedAt = performance.now();
     const meta = getGameMeta(game.id);
     const entry: AiLogEntry = {
       id, turn: id, startedAt, pieceId: game.turn, piece: 'I', badgeLabel: meta.gridLabel,

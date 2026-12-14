@@ -436,7 +436,7 @@ export default function RemoteControllerView({ roomCode }: RemoteControllerViewP
           {hostState && currentView !== 'home' && (
             <div className="remote-live-stats tabular" aria-label="Pontuação atual">
               <span>{intFormatter.format(hostState.score)} pts</span>
-              <span>Nv {hostState.level}</span>
+              <span>{activeMeta?.levelLabel ?? 'Nv'} {hostState.level}</span>
               <span>
                 {hostState.secondaryLabel} {hostState.secondaryValue}
               </span>
@@ -561,7 +561,7 @@ export default function RemoteControllerView({ roomCode }: RemoteControllerViewP
             </h1>
             {hostState && (currentPhase === 'paused' || currentPhase === 'gameOver') && (
               <p className="remote-center-score tabular">
-                {intFormatter.format(hostState.score)} pontos · Nível {hostState.level}
+                {intFormatter.format(hostState.score)} pontos · {activeMeta?.levelLabel ?? 'Nível'} {hostState.level}
               </p>
             )}
             <div className="remote-center-actions">

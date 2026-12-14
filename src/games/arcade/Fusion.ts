@@ -133,10 +133,10 @@ export class Fusion {
     });
   }
 
-  draw(ctx: CanvasRenderingContext2D) {
+  draw(ctx: CanvasRenderingContext2D, reducedMotion = false) {
     ctx.fillStyle = '#0B1220';
     ctx.fillRect(0, 0, 360, 360);
-    const progress = this.ended ? 1 : Math.min(1, (performance.now() - this.movedAt) / 110);
+    const progress = this.ended || reducedMotion ? 1 : Math.min(1, (performance.now() - this.movedAt) / 110);
     const colors = ['#152033', '#164D4A', '#107366', '#126790', '#2D53B9', '#5747C9',
       '#803ACC', '#B43291', '#BC345E', '#AF4A21', '#975A0B', '#FFD978'];
     for (let i = 0; i < 16; i++) {
