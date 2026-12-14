@@ -25,10 +25,12 @@ interface GameLayoutProps {
   readonly aiPanelOpen: boolean;
   readonly aiEnabled: boolean;
   readonly aiStatus: AiRuntimeStatus;
+  readonly remoteConnectedCount: number;
   readonly board: ReactNode;
   readonly aiPanel: ReactNode;
   readonly onToggleAiPanel: () => void;
   readonly onCloseAiPanel: () => void;
+  readonly onOpenRemoteDialog: () => void;
   readonly onToggleMute: () => void;
   readonly onOpenSettings: () => void;
   readonly onToggleFullscreen: () => void;
@@ -52,10 +54,12 @@ export function GameLayout({
   aiPanelOpen,
   aiEnabled,
   aiStatus,
+  remoteConnectedCount,
   board,
   aiPanel,
   onToggleAiPanel,
   onCloseAiPanel,
+  onOpenRemoteDialog,
   onToggleMute,
   onOpenSettings,
   onToggleFullscreen,
@@ -85,7 +89,9 @@ export function GameLayout({
         aiPanelOpen={aiPanelOpen}
         aiEnabled={aiEnabled}
         aiStatus={aiStatus}
+        remoteConnectedCount={remoteConnectedCount}
         onToggleAiPanel={onToggleAiPanel}
+        onOpenRemoteDialog={onOpenRemoteDialog}
         onToggleMute={onToggleMute}
         onOpenSettings={onOpenSettings}
         onToggleFullscreen={onToggleFullscreen}

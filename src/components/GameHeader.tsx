@@ -10,6 +10,7 @@ import {
   PauseIcon,
   PlayIcon,
   SettingsIcon,
+  SmartphoneIcon,
   VolumeIcon,
   VolumeMutedIcon,
 } from './Icons';
@@ -33,7 +34,9 @@ export interface GameHeaderProps {
   readonly aiPanelOpen: boolean;
   readonly aiEnabled: boolean;
   readonly aiStatus: AiRuntimeStatus;
+  readonly remoteConnectedCount: number;
   readonly onToggleAiPanel: () => void;
+  readonly onOpenRemoteDialog: () => void;
   readonly onToggleMute: () => void;
   readonly onOpenSettings: () => void;
   readonly onToggleFullscreen: () => void;
@@ -54,7 +57,9 @@ export function GameHeader({
   aiPanelOpen,
   aiEnabled,
   aiStatus,
+  remoteConnectedCount,
   onToggleAiPanel,
+  onOpenRemoteDialog,
   onToggleMute,
   onOpenSettings,
   onToggleFullscreen,
@@ -115,6 +120,29 @@ export function GameHeader({
       </div>
 
       <div className="header-actions">
+        <button
+          type="button"
+          className="remote-header-btn"
+          data-connected={remoteConnectedCount > 0 ? 'true' : 'false'}
+          onClick={onOpenRemoteDialog}
+          aria-label={
+            remoteConnectedCount > 0
+              ? `Controle no celular conectado (${remoteConnectedCount})`
+              : 'Conectar celular como controle via QR code'
+          }
+          title={
+            remoteConnectedCount > 0
+              ? `${remoteConnectedCount} celular conectado`
+              : 'Jogar usando o celular (QR code)'
+          }
+        >
+          <SmartphoneIcon size={15} />
+          <span className="remote-header-label">
+            {remoteConnectedCount > 0 ? `Celular (${remoteConnectedCount})` : 'Celular'}
+          </span>
+          {remoteConnectedCount > 0 && <span className="remote-header-dot" aria-hidden="true" />}
+        </button>
+
         <button
           type="button"
           className="ai-header-btn"

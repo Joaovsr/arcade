@@ -9,11 +9,12 @@ import {
   triggerHaptic,
   type GameScreenProps,
 } from '../../platform/gameScreen';
+import { mapGamePhaseToRemote } from '../../platform/remoteClient';
 import { BreakoutAiController } from './BreakoutAiController';
 import { BreakoutEngine } from './BreakoutEngine';
 import { BreakoutGameView } from './BreakoutGameView';
 import { BreakoutRenderer } from './BreakoutRenderer';
-import type { BreakoutHudSnapshot } from './types';
+import { WORLD_WIDTH, type BreakoutHudSnapshot } from './types';
 
 export default function BreakoutScreen({
   settings,
@@ -21,6 +22,8 @@ export default function BreakoutScreen({
   settingsOpen,
   highScore,
   audioRef,
+  remoteHost,
+  remoteConnectedCount,
   isMuted,
   isFullscreen,
   fullscreenSupported,
@@ -31,6 +34,7 @@ export default function BreakoutScreen({
   onGoHome,
   onToggleAiPanel,
   onCloseAiPanel,
+  onOpenRemoteDialog,
   onToggleMute,
   onOpenSettings,
   onToggleFullscreen,
@@ -105,15 +109,19 @@ export default function BreakoutScreen({
       } else if (event.kind === 'brickHit') {
         renderer.onBreakoutEvent(event);
         if (event.destroyed) {
-          triggerHaptic(settingsRef.current.vibration, event.combo >= 6 ? [16, 20, 16] : 10);
+          const pattern = event.combo >= 6 ? [16, 20, 16] : 10;
+          triggerHaptic(settingsRef.current.vibration, pattern);
+          remoteHost.sendHaptic(pattern);
         }
       } else if (event.kind === 'paddleHit') {
         renderer.onBreakoutEvent(event);
       } else if (event.kind === 'lifeLost') {
         renderer.onBreakoutEvent(event);
         triggerHaptic(settingsRef.current.vibration, [24, 30, 24]);
+        remoteHost.sendHaptic([24, 30, 24]);
       } else if (event.kind === 'gameOver') {
         triggerHaptic(settingsRef.current.vibration, [30, 40, 30]);
+        remoteHost.sendHaptic([30, 40, 30]);
         const snap = engine.getHudSnapshot();
         persistRef.current(
           'breakout',
@@ -158,7 +166,94 @@ export default function BreakoutScreen({
       window.removeEventListener('blur', handleBlur);
       onPlayingChange(false);
     };
-  }, [aiController, audioRef, engine, onPlayingChange, renderer]);
+  }, [aiController, audioRef, engine, onPlayingChange, remoteHost, renderer]);
+
+  useEffect(() => {
+    remoteHost.publishState({
+      view: 'breakout',
+      phase: mapGamePhaseToRemote(hud.phase.kind),
+      score: hud.stats.score,
+      level: hud.stats.level,
+      secondaryLabel: 'Vidas',
+      secondaryValue: hud.stats.lives,
+      aiEnabled: aiSnapshot.config.enabled,
+      ballDocked: hud.ballDocked,
+    });
+  }, [
+    aiSnapshot.config.enabled,
+    hud.ballDocked,
+    hud.phase.kind,
+    hud.stats.level,
+    hud.stats.lives,
+    hud.stats.score,
+    remoteHost,
+  ]);
+
+  useEffect(() => {
+    const unsubscribeCommand = remoteHost.onCommand((command) => {
+      if (command.kind === 'breakout-axis') {
+        if (phaseKindRef.current === 'playing' && !aiEnabledRef.current) {
+          engine.setMoveAxis(command.axis);
+        }
+        return;
+      }
+      if (command.kind === 'breakout-paddle') {
+        if (phaseKindRef.current === 'playing' && !aiEnabledRef.current) {
+          engine.setPaddlePositionImmediate(command.normX * WORLD_WIDTH);
+        }
+        return;
+      }
+      if (command.kind === 'breakout-launch') {
+        if (aiEnabledRef.current) {
+          return;
+        }
+        const current = phaseKindRef.current;
+        if (current === 'menu' || current === 'gameover') {
+          onUnlockAudio();
+          engine.setBestScore(highScoreRef.current.bestScore);
+          engine.start();
+        } else if (current === 'playing') {
+          onUnlockAudio();
+          engine.launchBall();
+        }
+        return;
+      }
+      if (command.kind === 'system') {
+        if (command.action === 'start') {
+          const current = phaseKindRef.current;
+          if (current === 'menu' || current === 'gameover') {
+            onUnlockAudio();
+            engine.setBestScore(highScoreRef.current.bestScore);
+            engine.start();
+          } else if (current === 'paused') {
+            onUnlockAudio();
+            engine.resume();
+          }
+        } else if (command.action === 'restart') {
+          engine.setMoveAxis(0);
+          onUnlockAudio();
+          engine.setBestScore(highScoreRef.current.bestScore);
+          engine.start();
+        } else if (command.action === 'pause') {
+          const current = phaseKindRef.current;
+          if (current === 'playing' || current === 'paused') {
+            engine.setMoveAxis(0);
+            onUnlockAudio();
+            engine.togglePause();
+          }
+        }
+      }
+    });
+
+    const unsubscribeDisconnect = remoteHost.onAllControllersDisconnected(() => {
+      engine.setMoveAxis(0);
+    });
+
+    return () => {
+      unsubscribeCommand();
+      unsubscribeDisconnect();
+    };
+  }, [engine, onUnlockAudio, remoteHost]);
 
   useEffect(() => {
     if (settingsOpen) {
@@ -378,7 +473,9 @@ export default function BreakoutScreen({
           aiPanelOpen={aiPanelOpen}
           aiEnabled={aiSnapshot.config.enabled}
           aiStatus={aiSnapshot.status}
+          remoteConnectedCount={remoteConnectedCount}
           onToggleAiPanel={onToggleAiPanel}
+          onOpenRemoteDialog={onOpenRemoteDialog}
           onToggleMute={onToggleMute}
           onOpenSettings={onOpenSettings}
           onToggleFullscreen={onToggleFullscreen}

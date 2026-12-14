@@ -13,6 +13,7 @@ import {
   readBoardThemeColors,
   type GameScreenProps,
 } from '../../platform/gameScreen';
+import { mapGamePhaseToRemote } from '../../platform/remoteClient';
 import { BoardRenderer } from '../../renderer/BoardRenderer';
 
 export default function TetrisScreen({
@@ -21,6 +22,8 @@ export default function TetrisScreen({
   settingsOpen,
   highScore,
   audioRef,
+  remoteHost,
+  remoteConnectedCount,
   isMuted,
   isFullscreen,
   fullscreenSupported,
@@ -31,6 +34,7 @@ export default function TetrisScreen({
   onGoHome,
   onToggleAiPanel,
   onCloseAiPanel,
+  onOpenRemoteDialog,
   onToggleMute,
   onOpenSettings,
   onToggleFullscreen,
@@ -158,9 +162,12 @@ export default function TetrisScreen({
         keyboard.reset();
         touch.releaseAll();
       } else if (event.kind === 'lineClear') {
-        touch.vibrate(event.clearKind === 'tetris' ? [18, 28, 28] : 16);
+        const pattern = event.clearKind === 'tetris' ? [18, 28, 28] : 16;
+        touch.vibrate(pattern);
+        remoteHost.sendHaptic(pattern);
       } else if (event.kind === 'gameOver') {
         touch.vibrate([30, 40, 30]);
+        remoteHost.sendHaptic([30, 40, 30]);
         const snap = engine.getHudSnapshot();
         persistRef.current('tetris', snap.stats.score, snap.stats.level, snap.stats.lines);
       }
@@ -200,7 +207,81 @@ export default function TetrisScreen({
       window.removeEventListener('blur', handleBlur);
       onPlayingChange(false);
     };
-  }, [aiController, audioRef, engine, keyboard, onPlayingChange, renderer, touch]);
+  }, [aiController, audioRef, engine, keyboard, onPlayingChange, remoteHost, renderer, touch]);
+
+  useEffect(() => {
+    remoteHost.publishState({
+      view: 'tetris',
+      phase: mapGamePhaseToRemote(hud.phase.kind),
+      score: hud.stats.score,
+      level: hud.stats.level,
+      secondaryLabel: 'Lin',
+      secondaryValue: hud.stats.lines,
+      aiEnabled: aiSnapshot.config.enabled,
+    });
+  }, [
+    aiSnapshot.config.enabled,
+    hud.phase.kind,
+    hud.stats.level,
+    hud.stats.lines,
+    hud.stats.score,
+    remoteHost,
+  ]);
+
+  useEffect(() => {
+    const unsubscribeCommand = remoteHost.onCommand((command) => {
+      if (command.kind === 'tetris-press') {
+        if (command.action === 'pause') {
+          if (!settingsOpenRef.current) {
+            engine.togglePause();
+          }
+          return;
+        }
+        if (phaseKindRef.current === 'playing' && !aiEnabledRef.current) {
+          touch.press(command.action);
+        }
+        return;
+      }
+      if (command.kind === 'tetris-release') {
+        touch.release(command.action);
+        return;
+      }
+      if (command.kind === 'system') {
+        if (command.action === 'start') {
+          const current = phaseKindRef.current;
+          if (current === 'menu' || current === 'gameover') {
+            onUnlockAudio();
+            engine.setBestScore(highScoreRef.current.bestScore);
+            engine.start();
+          } else if (current === 'paused') {
+            onUnlockAudio();
+            engine.resume();
+          }
+        } else if (command.action === 'restart') {
+          touch.releaseAll();
+          onUnlockAudio();
+          engine.setBestScore(highScoreRef.current.bestScore);
+          engine.start();
+        } else if (command.action === 'pause') {
+          const current = phaseKindRef.current;
+          if ((current === 'playing' || current === 'paused') && !settingsOpenRef.current) {
+            touch.releaseAll();
+            onUnlockAudio();
+            engine.togglePause();
+          }
+        }
+      }
+    });
+
+    const unsubscribeDisconnect = remoteHost.onAllControllersDisconnected(() => {
+      touch.releaseAll();
+    });
+
+    return () => {
+      unsubscribeCommand();
+      unsubscribeDisconnect();
+    };
+  }, [engine, onUnlockAudio, remoteHost, touch]);
 
   const handleStart = useCallback(() => {
     onUnlockAudio();
@@ -309,8 +390,10 @@ export default function TetrisScreen({
       aiPanelOpen={aiPanelOpen}
       aiEnabled={aiSnapshot.config.enabled}
       aiStatus={aiSnapshot.status}
+      remoteConnectedCount={remoteConnectedCount}
       onToggleAiPanel={onToggleAiPanel}
       onCloseAiPanel={onCloseAiPanel}
+      onOpenRemoteDialog={onOpenRemoteDialog}
       onToggleMute={onToggleMute}
       onOpenSettings={onOpenSettings}
       onToggleFullscreen={onToggleFullscreen}

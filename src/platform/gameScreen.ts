@@ -2,6 +2,7 @@ import type { RefObject } from 'react';
 import type { AudioEngine } from '../audio/AudioEngine';
 import type { BoardThemeColors } from '../renderer/BoardRenderer';
 import type { HighScoreRecord, Settings } from '../storage/types';
+import type { RemoteHostManager } from './remoteClient';
 import type { GameId } from './types';
 
 export interface GameScreenProps {
@@ -10,6 +11,8 @@ export interface GameScreenProps {
   readonly settingsOpen: boolean;
   readonly highScore: HighScoreRecord;
   readonly audioRef: RefObject<AudioEngine | null>;
+  readonly remoteHost: RemoteHostManager;
+  readonly remoteConnectedCount: number;
   readonly isMuted: boolean;
   readonly isFullscreen: boolean;
   readonly fullscreenSupported: boolean;
@@ -25,6 +28,7 @@ export interface GameScreenProps {
   readonly onGoHome: () => void;
   readonly onToggleAiPanel: () => void;
   readonly onCloseAiPanel: () => void;
+  readonly onOpenRemoteDialog: () => void;
   readonly onToggleMute: () => void;
   readonly onOpenSettings: () => void;
   readonly onToggleFullscreen: () => void;

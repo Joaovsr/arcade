@@ -1,9 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AudioEngine } from './audio/AudioEngine';
 import { HomeView } from './components/HomeView';
+import { RemoteConnectDialog } from './components/RemoteConnectDialog';
 import { SettingsDialog } from './components/SettingsDialog';
 import { getGameMeta } from './games/registry';
 import type { GameScreenProps } from './platform/gameScreen';
+import { RemoteHostManager, type RemoteHostSnapshot } from './platform/remoteClient';
+import { parseRemoteHash } from './platform/remoteProtocol';
 import {
   loadActiveGameId,
   loadGameHighScore,
@@ -17,6 +20,7 @@ import type { HighScoreRecord, Settings, ThemeId } from './storage/types';
 const TetrisScreen = lazy(() => import('./games/tetris/TetrisScreen'));
 const SnakeScreen = lazy(() => import('./games/snake/SnakeScreen'));
 const BreakoutScreen = lazy(() => import('./games/breakout/BreakoutScreen'));
+const RemoteControllerView = lazy(() => import('./components/RemoteControllerView'));
 
 const THEME_META_COLOR: Readonly<Record<ThemeId, string>> = {
   obsidian: '#090B11',
@@ -55,7 +59,17 @@ function loadAllHighScores(): Record<GameId, HighScoreRecord> {
   };
 }
 
+function parseRemoteRoomFromLocation(): string | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  return parseRemoteHash(window.location.hash);
+}
+
 export function App() {
+  const [remoteRoomCode, setRemoteRoomCode] = useState<string | null>(() =>
+    parseRemoteRoomFromLocation(),
+  );
   const [activeView, setActiveView] = useState<AppView>(() => parseViewFromHash());
   const [lastPlayedGame, setLastPlayedGame] = useState<GameId>(() => {
     const initial = parseViewFromHash();
@@ -64,6 +78,7 @@ export function App() {
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [highScores, setHighScores] = useState<Record<GameId, HighScoreRecord>>(loadAllHighScores);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [remoteDialogOpen, setRemoteDialogOpen] = useState(false);
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [isGamePlaying, setIsGamePlaying] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(
@@ -73,6 +88,11 @@ export function App() {
     () =>
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
+
+  const [remoteHost] = useState(() => new RemoteHostManager());
+  const [remoteSnapshot, setRemoteSnapshot] = useState<RemoteHostSnapshot>(() =>
+    remoteHost.getSnapshot(),
   );
 
   const activeViewRef = useRef<AppView>(activeView);
@@ -111,15 +131,27 @@ export function App() {
 
   useEffect(() => {
     activeViewRef.current = activeView;
+    if (remoteRoomCode) {
+      return;
+    }
     if (activeView === 'home') {
       document.title = 'ARCADE.';
       setIsGamePlaying(false);
+      remoteHost.publishState({
+        view: 'home',
+        phase: 'menu',
+        score: 0,
+        level: 1,
+        secondaryLabel: 'Jogos',
+        secondaryValue: GAME_IDS.length,
+        aiEnabled: false,
+      });
     } else {
       setLastPlayedGame(activeView);
       saveActiveGameId(activeView);
       document.title = `${getGameMeta(activeView).wordmark}.`;
     }
-  }, [activeView]);
+  }, [activeView, remoteHost, remoteRoomCode]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -175,6 +207,11 @@ export function App() {
     };
 
     const onHashChange = () => {
+      const nextRemote = parseRemoteRoomFromLocation();
+      setRemoteRoomCode(nextRemote);
+      if (nextRemote) {
+        return;
+      }
       const targetView = parseViewFromHash();
       if (targetView !== activeViewRef.current) {
         setActiveView(targetView);
@@ -269,11 +306,66 @@ export function App() {
     setAiPanelOpen(false);
   }, []);
 
+  const handleOpenRemoteDialog = useCallback(() => {
+    unlockAudio();
+    remoteHost.connect();
+    setRemoteDialogOpen(true);
+  }, [remoteHost, unlockAudio]);
+
+  const handleCloseRemoteDialog = useCallback(() => {
+    setRemoteDialogOpen(false);
+  }, []);
+
+  const handleSelectRemoteHost = useCallback(
+    (host: string) => {
+      remoteHost.setSelectedHost(host);
+    },
+    [remoteHost],
+  );
+
+  const handleRegenerateRemoteRoom = useCallback(() => {
+    remoteHost.regenerateRoom();
+  }, [remoteHost]);
+
+  useEffect(() => {
+    if (remoteRoomCode) {
+      return;
+    }
+    const unsubscribeSnap = remoteHost.subscribe(setRemoteSnapshot);
+    const unsubscribeCmd = remoteHost.onCommand((command) => {
+      if (command.kind === 'select-game') {
+        handleSelectGame(command.gameId);
+      } else if (command.kind === 'system' && command.action === 'goHome') {
+        handleGoHome();
+      }
+    });
+    return () => {
+      unsubscribeSnap();
+      unsubscribeCmd();
+    };
+  }, [handleGoHome, handleSelectGame, remoteHost, remoteRoomCode]);
+
+  useEffect(() => {
+    return () => {
+      remoteHost.disconnect();
+    };
+  }, [remoteHost]);
+
+  if (remoteRoomCode) {
+    return (
+      <Suspense fallback={<div className="remote-shell" aria-busy="true" />}>
+        <RemoteControllerView roomCode={remoteRoomCode} />
+      </Suspense>
+    );
+  }
+
   const sharedScreenProps: Omit<GameScreenProps, 'highScore'> = {
     settings,
     reducedMotion,
     settingsOpen,
     audioRef,
+    remoteHost,
+    remoteConnectedCount: remoteSnapshot.controllerCount,
     isMuted,
     isFullscreen,
     fullscreenSupported,
@@ -284,6 +376,7 @@ export function App() {
     onGoHome: handleGoHome,
     onToggleAiPanel: handleToggleAiPanel,
     onCloseAiPanel: handleCloseAiPanel,
+    onOpenRemoteDialog: handleOpenRemoteDialog,
     onToggleMute: handleToggleMute,
     onOpenSettings: handleOpenSettings,
     onToggleFullscreen: handleToggleFullscreen,
@@ -296,10 +389,12 @@ export function App() {
         <HomeView
           highScores={highScores}
           lastPlayedGame={lastPlayedGame}
+          remoteConnectedCount={remoteSnapshot.controllerCount}
           isMuted={isMuted}
           isFullscreen={isFullscreen}
           fullscreenSupported={fullscreenSupported}
           onSelectGame={handleSelectGame}
+          onOpenRemoteDialog={handleOpenRemoteDialog}
           onToggleMute={handleToggleMute}
           onOpenSettings={handleOpenSettings}
           onToggleFullscreen={handleToggleFullscreen}
@@ -324,6 +419,14 @@ export function App() {
         onClose={handleCloseSettings}
         onChange={setSettings}
         onToggleFullscreen={handleToggleFullscreen}
+      />
+
+      <RemoteConnectDialog
+        open={remoteDialogOpen}
+        snapshot={remoteSnapshot}
+        onClose={handleCloseRemoteDialog}
+        onSelectHost={handleSelectRemoteHost}
+        onRegenerateRoom={handleRegenerateRemoteRoom}
       />
     </>
   );

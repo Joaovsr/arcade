@@ -9,6 +9,7 @@ import {
   triggerHaptic,
   type GameScreenProps,
 } from '../../platform/gameScreen';
+import { mapGamePhaseToRemote } from '../../platform/remoteClient';
 import { SnakeAiController } from './SnakeAiController';
 import { SnakeEngine } from './SnakeEngine';
 import { SnakeGameView } from './SnakeGameView';
@@ -32,6 +33,8 @@ export default function SnakeScreen({
   settingsOpen,
   highScore,
   audioRef,
+  remoteHost,
+  remoteConnectedCount,
   isMuted,
   isFullscreen,
   fullscreenSupported,
@@ -42,6 +45,7 @@ export default function SnakeScreen({
   onGoHome,
   onToggleAiPanel,
   onCloseAiPanel,
+  onOpenRemoteDialog,
   onToggleMute,
   onOpenSettings,
   onToggleFullscreen,
@@ -112,11 +116,14 @@ export default function SnakeScreen({
         renderer.resetEffects();
         renderer.onSnakeEvent(event, cellSizeRef.current);
       } else if (event.kind === 'eat') {
+        const pattern = event.levelUp ? [16, 24, 16] : 12;
         renderer.onSnakeEvent(event, cellSizeRef.current);
-        triggerHaptic(settingsRef.current.vibration, event.levelUp ? [16, 24, 16] : 12);
+        triggerHaptic(settingsRef.current.vibration, pattern);
+        remoteHost.sendHaptic(pattern);
       } else if (event.kind === 'gameOver') {
         renderer.onSnakeEvent(event, cellSizeRef.current);
         triggerHaptic(settingsRef.current.vibration, [30, 40, 30]);
+        remoteHost.sendHaptic([30, 40, 30]);
         const snap = engine.getHudSnapshot();
         persistRef.current('snake', snap.stats.score, snap.stats.level, snap.stats.apples);
       }
@@ -143,7 +150,61 @@ export default function SnakeScreen({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       onPlayingChange(false);
     };
-  }, [aiController, audioRef, engine, onPlayingChange, renderer]);
+  }, [aiController, audioRef, engine, onPlayingChange, remoteHost, renderer]);
+
+  useEffect(() => {
+    remoteHost.publishState({
+      view: 'snake',
+      phase: mapGamePhaseToRemote(hud.phase.kind),
+      score: hud.stats.score,
+      level: hud.stats.level,
+      secondaryLabel: 'Maçãs',
+      secondaryValue: hud.stats.apples,
+      aiEnabled: aiSnapshot.config.enabled,
+    });
+  }, [
+    aiSnapshot.config.enabled,
+    hud.phase.kind,
+    hud.stats.apples,
+    hud.stats.level,
+    hud.stats.score,
+    remoteHost,
+  ]);
+
+  useEffect(() => {
+    return remoteHost.onCommand((command) => {
+      if (command.kind === 'snake-dir') {
+        if (phaseKindRef.current === 'playing' && !aiEnabledRef.current) {
+          onUnlockAudio();
+          engine.setDirection(command.direction);
+        }
+        return;
+      }
+      if (command.kind === 'system') {
+        if (command.action === 'start') {
+          const current = phaseKindRef.current;
+          if (current === 'menu' || current === 'gameover') {
+            onUnlockAudio();
+            engine.setBestScore(highScoreRef.current.bestScore);
+            engine.start();
+          } else if (current === 'paused') {
+            onUnlockAudio();
+            engine.resume();
+          }
+        } else if (command.action === 'restart') {
+          onUnlockAudio();
+          engine.setBestScore(highScoreRef.current.bestScore);
+          engine.start();
+        } else if (command.action === 'pause') {
+          const current = phaseKindRef.current;
+          if (current === 'playing' || current === 'paused') {
+            onUnlockAudio();
+            engine.togglePause();
+          }
+        }
+      }
+    });
+  }, [engine, onUnlockAudio, remoteHost]);
 
   useEffect(() => {
     if (settingsOpen) {
@@ -304,7 +365,9 @@ export default function SnakeScreen({
           aiPanelOpen={aiPanelOpen}
           aiEnabled={aiSnapshot.config.enabled}
           aiStatus={aiSnapshot.status}
+          remoteConnectedCount={remoteConnectedCount}
           onToggleAiPanel={onToggleAiPanel}
+          onOpenRemoteDialog={onOpenRemoteDialog}
           onToggleMute={onToggleMute}
           onOpenSettings={onOpenSettings}
           onToggleFullscreen={onToggleFullscreen}

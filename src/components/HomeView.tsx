@@ -7,6 +7,7 @@ import {
   FullscreenIcon,
   PlayIcon,
   SettingsIcon,
+  SmartphoneIcon,
   TrophyIcon,
   VolumeIcon,
   VolumeMutedIcon,
@@ -15,10 +16,12 @@ import {
 export interface HomeViewProps {
   readonly highScores: Readonly<Record<GameId, HighScoreRecord>>;
   readonly lastPlayedGame: GameId;
+  readonly remoteConnectedCount: number;
   readonly isMuted: boolean;
   readonly isFullscreen: boolean;
   readonly fullscreenSupported: boolean;
   readonly onSelectGame: (id: GameId, options?: { openAiPanel?: boolean }) => void;
+  readonly onOpenRemoteDialog: () => void;
   readonly onToggleMute: () => void;
   readonly onOpenSettings: () => void;
   readonly onToggleFullscreen: () => void;
@@ -391,10 +394,12 @@ function PlayablePreview({ id }: { readonly id: GameId }) {
 export function HomeView({
   highScores,
   lastPlayedGame,
+  remoteConnectedCount,
   isMuted,
   isFullscreen,
   fullscreenSupported,
   onSelectGame,
+  onOpenRemoteDialog,
   onToggleMute,
   onOpenSettings,
   onToggleFullscreen,
@@ -412,6 +417,29 @@ export function HomeView({
         </div>
 
         <div className="header-actions">
+          <button
+            type="button"
+            className="remote-header-btn"
+            data-connected={remoteConnectedCount > 0 ? 'true' : 'false'}
+            onClick={onOpenRemoteDialog}
+            aria-label={
+              remoteConnectedCount > 0
+                ? `Controle no celular conectado (${remoteConnectedCount})`
+                : 'Conectar celular como controle via QR code'
+            }
+            title={
+              remoteConnectedCount > 0
+                ? `${remoteConnectedCount} celular conectado`
+                : 'Jogar usando o celular (QR code)'
+            }
+          >
+            <SmartphoneIcon size={15} />
+            <span className="remote-header-label">
+              {remoteConnectedCount > 0 ? `Celular (${remoteConnectedCount})` : 'Celular'}
+            </span>
+            {remoteConnectedCount > 0 && <span className="remote-header-dot" aria-hidden="true" />}
+          </button>
+
           <button
             type="button"
             className="icon-btn"
