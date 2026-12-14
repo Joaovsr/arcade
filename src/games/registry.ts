@@ -1,4 +1,4 @@
-import type { GameId, GameMeta, UpcomingGameMeta } from '../platform/types';
+import type { GameId, GameMeta } from '../platform/types';
 import { BOARD_COLS, BOARD_VISIBLE_ROWS } from '../engine/types';
 import { SNAKE_COLS, SNAKE_ROWS } from './snake/types';
 
@@ -36,31 +36,37 @@ export const GAME_REGISTRY: readonly GameMeta[] = [
     aiCapability: 'IA por trajetória',
     accentColor: '#F59E0B',
   },
-];
-
-export const UPCOMING_GAMES: readonly UpcomingGameMeta[] = [
   {
     id: 'pong',
-    name: 'Pong',
-    localName: 'Duelo de reflexo',
-    tagline: 'Partidas rápidas contra IA adaptativa com spin e velocidade crescente.',
+    name: 'Rali Neon',
+    wordmark: 'RALI NEON',
+    boardCols: 12,
+    boardRows: 16,
+    aiCapability: 'IA por devolução',
+    tagline: 'Enfrente uma IA adaptativa e atravesse o portal para dobrar os pontos.',
     gridLabel: '1v1',
     accentColor: '#22D3EE',
   },
   {
     id: '2048',
-    name: '2048',
-    localName: 'Fusão numérica',
-    tagline: 'Combine potências de dois em uma grade 4×4 sem travar o tabuleiro.',
+    name: 'Fusão 2048',
+    wordmark: 'FUSÃO 2048',
+    boardCols: 12,
+    boardRows: 12,
+    aiCapability: 'IA por movimento',
+    tagline: 'Combine peças iguais e encadeie fusões até chegar a 2048.',
     gridLabel: '4×4',
     accentColor: '#34D399',
   },
   {
     id: 'invaders',
-    name: 'Space Invaders',
-    localName: 'Defesa espacial',
-    tagline: 'Ondas sincronizadas, escudos destrutíveis e disparos precisos.',
-    gridLabel: 'Wave',
+    name: 'Órbita',
+    wordmark: 'ÓRBITA',
+    boardCols: 12,
+    boardRows: 16,
+    aiCapability: 'IA por alvo',
+    tagline: 'Defenda a órbita contra ondas de drones com escudos destrutíveis.',
+    gridLabel: 'Ondas',
     accentColor: '#F472B6',
   },
 ];

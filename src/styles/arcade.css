@@ -1,0 +1,48 @@
+.game-select {
+  display: none;
+  min-width: 0;
+  padding: 6px;
+  font: 600 13px var(--font-display);
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+@media (max-width: 1099px), (max-height: 560px) {
+  .game-header .game-switcher,
+  .game-header:not(.home-header) .header-brand-group .brand-mark { display: none; }
+  .game-select { display: block; }
+}
+
+.arcade-shell .stage-col-center { position: relative; }
+.arcade-shell .game-board:has(.game-overlay) { position: static; }
+.arcade-shell .game-overlay {
+  align-items: safe center;
+  overflow-y: auto;
+  touch-action: pan-y;
+  border-radius: var(--radius-md);
+}
+
+.arcade-shell .overlay-card { max-width: 310px; }
+.arcade-shell .overlay-title { font-size: 24px; }
+.arcade-shell .record-value { display: flex; align-items: center; gap: 6px; }
+.arcade-shell .mobile-hud-stats { width: 100%; justify-content: space-around; }
+.arcade-buttons { display: flex; gap: 8px; padding: 8px 12px; }
+.arcade-buttons button { flex: 1; touch-action: none; min-height: 50px; font-size: 18px; }
+.arcade-buttons .btn-primary { flex: 2; font-size: 15px; }
+
+@media (max-height: 560px) and (orientation: landscape) {
+  .arcade-shell .stage-main,
+  .arcade-shell .stage-main[data-ai-open='true'] { grid-template-columns: 1fr; }
+  .arcade-shell :is(.stage-col-left, .stage-col-right) { display: none; }
+  .arcade-shell .game-overlay { padding: 6px; }
+  .arcade-shell .overlay-card { padding: 12px; gap: 8px; }
+}
+
+.remote-deck:has(.remote-home-launcher) { overflow-y: auto; touch-action: pan-y; }
+.remote-launcher-grid { display: grid; grid-template-columns: 1fr 1fr; }
+.remote-launcher-card { padding: 10px; }
+@media (orientation: landscape) {
+  .remote-game-bar { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}

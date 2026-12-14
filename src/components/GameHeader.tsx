@@ -87,6 +87,19 @@ export function GameHeader({
           <span className="brand-dot">.</span>
         </div>
 
+        <select
+          className="game-select"
+          aria-label="Selecionar jogo"
+          value={activeGame}
+          onChange={event => {
+            const game = GAME_REGISTRY.find(item => item.id === event.target.value);
+            if (game) onSelectGame(game.id);
+            event.currentTarget.blur();
+          }}
+        >
+          {GAME_REGISTRY.map(game => <option key={game.id} value={game.id}>{game.name}</option>)}
+        </select>
+
         <div className="game-switcher" role="group" aria-label="Selecionar jogo">
           {GAME_REGISTRY.map((game) => (
             <button

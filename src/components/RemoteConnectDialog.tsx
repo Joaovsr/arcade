@@ -194,7 +194,7 @@ export function RemoteConnectDialog({
 
       <div className="dialog-body remote-dialog-body">
         <p className="remote-dialog-intro">
-          Aponte a câmera do celular na mesma rede Wi-Fi para controlar Tetris, Snake e Breakout sem
+          Aponte a câmera do celular na mesma rede Wi-Fi para controlar qualquer jogo sem
           instalar nada.
         </p>
 

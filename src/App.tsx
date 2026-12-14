@@ -19,6 +19,7 @@ import type { HighScoreRecord, Settings, ThemeId } from './storage/types';
 
 const TetrisScreen = lazy(() => import('./games/tetris/TetrisScreen'));
 const SnakeScreen = lazy(() => import('./games/snake/SnakeScreen'));
+const ArcadeScreen = lazy(() => import('./games/arcade/ArcadeScreen'));
 const BreakoutScreen = lazy(() => import('./games/breakout/BreakoutScreen'));
 const RemoteControllerView = lazy(() => import('./components/RemoteControllerView'));
 
@@ -56,6 +57,9 @@ function loadAllHighScores(): Record<GameId, HighScoreRecord> {
     tetris: loadGameHighScore('tetris'),
     snake: loadGameHighScore('snake'),
     breakout: loadGameHighScore('breakout'),
+    pong: loadGameHighScore('pong'),
+    '2048': loadGameHighScore('2048'),
+    invaders: loadGameHighScore('invaders'),
   };
 }
 
@@ -405,8 +409,16 @@ export function App() {
             <TetrisScreen {...sharedScreenProps} highScore={highScores.tetris} />
           ) : activeView === 'snake' ? (
             <SnakeScreen {...sharedScreenProps} highScore={highScores.snake} />
-          ) : (
+          ) : activeView === 'breakout' ? (
             <BreakoutScreen {...sharedScreenProps} highScore={highScores.breakout} />
+          ) : (
+            <ArcadeScreen
+              key={activeView}
+              {...sharedScreenProps}
+              settingsOpen={settingsOpen || remoteDialogOpen}
+              gameId={activeView}
+              highScore={highScores[activeView]}
+            />
           )}
         </Suspense>
       )}

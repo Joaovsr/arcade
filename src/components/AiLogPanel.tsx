@@ -93,6 +93,13 @@ const BREAKOUT_GOAL_LABEL: Readonly<Record<AiGoal, string>> = {
   survive: 'DEFESA',
 };
 
+const ARCADE_GOAL_LABEL: Readonly<Record<AiGoal, string>> = {
+  clear: 'PONTUAR',
+  setup_tetris: 'PREPARAR',
+  stack: 'ORGANIZAR',
+  survive: 'DEFESA',
+};
+
 const ACTION_SYMBOLS: Readonly<Record<GameAction, string>> = {
   hold: 'Hold',
   rotateCW: '↻',
@@ -629,7 +636,7 @@ export function AiLogPanel({
                   ? 'Avanço contínuo enquanto pensa'
                   : gameId === 'breakout'
                     ? 'Bola em movimento enquanto pensa'
-                    : 'Gravidade ativa enquanto pensa'}
+                    : gameId === 'tetris' ? 'Gravidade ativa enquanto pensa' : 'O jogo continua enquanto a IA decide.'}
               </span>
             </div>
             <input
@@ -641,7 +648,7 @@ export function AiLogPanel({
             />
           </label>
 
-          {gameId !== 'breakout' && (
+          {(gameId === 'tetris' || gameId === 'snake') && (
             <div className="ai-speed-row">
               <label htmlFor={speedId} className="ai-field-label">
                 Ritmo
@@ -767,7 +774,7 @@ export function AiLogPanel({
                             ? SNAKE_GOAL_LABEL
                             : gameId === 'breakout'
                               ? BREAKOUT_GOAL_LABEL
-                              : GOAL_LABEL)[decision.goal]}
+                              : gameId === 'tetris' ? GOAL_LABEL : ARCADE_GOAL_LABEL)[decision.goal]}
                         </span>
                       )}
                     </div>

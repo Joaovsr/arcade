@@ -1,5 +1,5 @@
-import { GAME_REGISTRY, UPCOMING_GAMES } from '../games/registry';
-import type { GameId, UpcomingGameId } from '../platform/types';
+import { GAME_REGISTRY } from '../games/registry';
+import type { GameId } from '../platform/types';
 import type { HighScoreRecord } from '../storage/types';
 import {
   BotIcon,
@@ -280,31 +280,26 @@ function BreakoutPreviewSvg() {
   );
 }
 
-function UpcomingPreviewSvg({ id }: { readonly id: UpcomingGameId }) {
+function PlayablePreview({ id }: { readonly id: GameId }) {
+  if (id === 'snake') {
+    return <SnakePreviewSvg />;
+  }
+  if (id === 'breakout') {
+    return <BreakoutPreviewSvg />;
+  }
+  if (id === 'tetris') {
+    return <TetrisPreviewSvg />;
+  }
   if (id === 'pong') {
     return (
-      <svg className="home-upcoming-svg" viewBox="0 0 240 100" aria-hidden="true">
+      <svg className="home-preview-svg" viewBox="0 0 240 100" aria-hidden="true">
         <rect x="8" y="6" width="224" height="88" rx="6" fill="var(--bg-board)" stroke="var(--border-subtle)" />
-        <line
-          x1="120"
-          y1="14"
-          x2="120"
-          y2="86"
-          stroke="var(--border-strong)"
-          strokeWidth="1.5"
-          strokeDasharray="4 5"
-        />
-        <rect x="26" y="30" width="7" height="32" rx="3.5" fill="#A78BFA" />
-        <rect x="207" y="42" width="7" height="32" rx="3.5" fill="#22D3EE" />
-        <polyline
-          points="36,44 128,22 204,54"
-          fill="none"
-          stroke="var(--text-secondary)"
-          strokeOpacity="0.4"
-          strokeWidth="1.4"
-          strokeDasharray="3 3"
-        />
-        <circle cx="148" cy="31" r="4.2" fill="var(--text-primary)" />
+        <path d="M8 50H232" stroke="var(--border-strong)" strokeDasharray="4 5" />
+        <rect x="91" y="48" width="46" height="4" rx="2" fill="#FBBF24" />
+        <rect x="120" y="14" width="42" height="6" rx="3" fill="#A78BFA" />
+        <rect x="66" y="80" width="42" height="6" rx="3" fill="#22D3EE" />
+        <path d="M87 80L141 20" stroke="#FBBF24" strokeDasharray="3 3" />
+        <circle cx="126" cy="37" r="4.2" fill="#FBBF24" />
       </svg>
     );
   }
@@ -320,7 +315,7 @@ function UpcomingPreviewSvg({ id }: { readonly id: UpcomingGameId }) {
       { col: 3, row: 1, label: '128', fill: '#D97706', fg: '#FFFBEB' },
     ];
     return (
-      <svg className="home-upcoming-svg" viewBox="0 0 240 100" aria-hidden="true">
+      <svg className="home-preview-svg" viewBox="0 0 240 100" aria-hidden="true">
         <rect x="8" y="6" width="224" height="88" rx="6" fill="var(--bg-board)" stroke="var(--border-subtle)" />
         {[0, 1, 2, 3].map((col) =>
           [0, 1].map((row) => (
@@ -365,12 +360,12 @@ function UpcomingPreviewSvg({ id }: { readonly id: UpcomingGameId }) {
   }
 
   return (
-    <svg className="home-upcoming-svg" viewBox="0 0 240 100" aria-hidden="true">
+    <svg className="home-preview-svg" viewBox="0 0 240 100" aria-hidden="true">
       <rect x="8" y="6" width="224" height="88" rx="6" fill="var(--bg-board)" stroke="var(--border-subtle)" />
       {[0, 1, 2, 3, 4].map((col) => (
-        <g key={`inv-${col}`}>
-          <rect x={44 + col * 34} y="18" width="16" height="10" rx="2" fill="#F472B6" fillOpacity="0.8" />
-          <rect x={52 + col * 34} y="34" width="16" height="10" rx="2" fill="#A78BFA" fillOpacity="0.72" />
+        <g key={col} transform={`translate(${col * 34} 0)`}>
+          <path d="M52 15L62 22L52 29L42 22Z" fill="#F472B6" fillOpacity="0.8" />
+          <path d="M60 31L70 38L60 45L50 38Z" fill="#A78BFA" fillOpacity="0.72" />
         </g>
       ))}
       <line x1="120" y1="74" x2="120" y2="52" stroke="#22D3EE" strokeWidth="2" strokeLinecap="round" />
@@ -379,16 +374,6 @@ function UpcomingPreviewSvg({ id }: { readonly id: UpcomingGameId }) {
       <path d="M 108 82 L 120 74 L 132 82 Z" fill="#22D3EE" />
     </svg>
   );
-}
-
-function PlayablePreview({ id }: { readonly id: GameId }) {
-  if (id === 'snake') {
-    return <SnakePreviewSvg />;
-  }
-  if (id === 'breakout') {
-    return <BreakoutPreviewSvg />;
-  }
-  return <TetrisPreviewSvg />;
 }
 
 export function HomeView({
@@ -565,35 +550,6 @@ export function HomeView({
                   </article>
                 );
               })}
-            </div>
-          </section>
-
-          <section className="home-section home-upcoming-section" aria-labelledby="home-upcoming-heading">
-            <div className="home-section-head">
-              <h2 id="home-upcoming-heading" className="home-section-title">
-                Próximos jogos
-              </h2>
-              <span className="home-section-note">Em preparação no catálogo</span>
-            </div>
-
-            <div className="home-upcoming-grid">
-              {UPCOMING_GAMES.map((game) => (
-                <article key={game.id} className="home-upcoming-card">
-                  <div className="home-upcoming-media">
-                    <UpcomingPreviewSvg id={game.id} />
-                  </div>
-
-                  <header className="home-upcoming-header">
-                    <div className="home-upcoming-title-group">
-                      <h3 className="home-upcoming-title">{game.name}</h3>
-                      <span className="home-upcoming-local">{game.localName}</span>
-                    </div>
-                    <span className="home-soon-badge">Em breve</span>
-                  </header>
-
-                  <p className="home-upcoming-desc">{game.tagline}</p>
-                </article>
-              ))}
             </div>
           </section>
         </div>

@@ -194,7 +194,7 @@ function BreakoutTrackpad({ disabled, onNormChange }: BreakoutTrackpadProps) {
       data-dragging={dragging ? 'true' : 'false'}
       data-disabled={disabled ? 'true' : 'false'}
       role="slider"
-      aria-label="Controle deslizante da raquete"
+      aria-label="Controle horizontal"
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(thumbNorm * 100)}
@@ -211,7 +211,7 @@ function BreakoutTrackpad({ disabled, onNormChange }: BreakoutTrackpadProps) {
         style={{ left: `${thumbNorm * 100}%` }}
         aria-hidden="true"
       />
-      <span className="remote-trackpad-hint">Arraste o dedo para mover a raquete</span>
+      <span className="remote-trackpad-hint">Arraste o dedo para mover</span>
     </div>
   );
 }
@@ -658,10 +658,10 @@ export default function RemoteControllerView({ roomCode }: RemoteControllerViewP
               </PadButton>
             </div>
           </section>
-        ) : currentView === 'snake' ? (
+        ) : currentView === 'snake' || currentView === '2048' ? (
           <section
             className="remote-pad-snake"
-            aria-label="Controles de Snake"
+            aria-label="Controle direcional"
             onPointerDown={handleSnakeSwipeDown}
             onPointerMove={handleSnakeSwipeMove}
             onPointerUp={handleSnakeSwipeEnd}
@@ -713,12 +713,12 @@ export default function RemoteControllerView({ roomCode }: RemoteControllerViewP
             <p className="remote-snake-hint">Toque nas setas ou deslize o dedo em qualquer direção</p>
           </section>
         ) : (
-          <section className="remote-pad-breakout" aria-label="Controles de Breakout">
+          <section className="remote-pad-breakout" aria-label="Movimento e ação">
             <BreakoutTrackpad disabled={aiActive} onNormChange={handleBreakoutPaddle} />
 
-            <div className="remote-breakout-row" role="group" aria-label="Botões de raquete e lançamento">
+            <div className="remote-breakout-row" role="group" aria-label="Controles de movimento e ação">
               <PadButton
-                ariaLabel="Mover raquete para a esquerda"
+                ariaLabel="Mover para a esquerda"
                 disabled={aiActive}
                 onPress={() => handleBreakoutAxis(-1)}
                 onRelease={() => handleBreakoutAxis(0)}
@@ -728,20 +728,20 @@ export default function RemoteControllerView({ roomCode }: RemoteControllerViewP
 
               <PadButton
                 className={
-                  hostState?.ballDocked
+                  currentView === 'invaders' || hostState?.ballDocked
                     ? 'remote-pad-btn remote-pad-btn-primary'
                     : 'remote-pad-btn'
                 }
-                ariaLabel="Lançar bola"
-                label="Lançar"
-                disabled={aiActive || !hostState?.ballDocked}
+                ariaLabel={currentView === 'invaders' ? 'Disparar' : 'Lançar bola'}
+                label={currentView === 'invaders' ? 'Disparar' : 'Lançar'}
+                disabled={aiActive || (currentView !== 'invaders' && !hostState?.ballDocked)}
                 onPress={handleBreakoutLaunch}
               >
                 <PlayIcon size={18} />
               </PadButton>
 
               <PadButton
-                ariaLabel="Mover raquete para a direita"
+                ariaLabel="Mover para a direita"
                 disabled={aiActive}
                 onPress={() => handleBreakoutAxis(1)}
                 onRelease={() => handleBreakoutAxis(0)}
