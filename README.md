@@ -1,20 +1,28 @@
-# TETRIS.
+# ARCADE.
 
-Jogo de Tetris moderno, responsivo para desktop e celular, com motor Guideline em TypeScript puro, renderização em Canvas 2D HiDPI, áudio procedural em Web Audio API e agente de IA em tempo real conectado à **OpenAI Decisions API (`gpt-6-luna`)**, **Gemini Decisions API (`gemini-decision-1`)**, **OpenAI Responses API** e **LM Studio** local (`jebadiah-4b-v2`).
+Plataforma arcade multijogo moderna e responsiva para desktop e celular, reunindo **Tetris**, **Snake** e **Breakout** sobre motores puros em TypeScript, renderização em Canvas 2D HiDPI, áudio procedural em Web Audio API, **controle sem fio no celular via QR code** e agentes de IA em tempo real conectados à **OpenAI Decisions API (`gpt-6-luna`)**, **Gemini Decisions API (`gemini-decision-1`)**, **OpenAI Responses API** e **LM Studio** local.
 
-![Interface desktop do TETRIS.](./docs/screenshots/desktop-gameplay.png)
+![Interface desktop do ARCADE.](./docs/screenshots/desktop-gameplay.png)
 
-## O que o projeto entrega
+## Jogos disponíveis
 
-- **Motor Tetris padrão Guideline**: gerador justo 7-bag, rotação SRS com wall kicks completos para `I` e `JLSTZ`, lock delay de `500 ms` com limite de 15 resets, Hold, Ghost Piece, Combo consecutivo e Back-to-Back Tetris.
-- **60fps sem re-renderização por frame**: o loop `requestAnimationFrame` atualiza o motor e desenha tabuleiro, peças, peça fantasma, alvo da IA, varredura de linhas e partículas direto no Canvas 2D HiDPI. A interface React recebe apenas eventos discretos de HUD.
-- **Layout adaptativo sem rolagem**: desktop em 3 colunas, tablet compacto, mobile retrato com controles ergonômicos abaixo do tabuleiro e mobile paisagem com controles divididos nas laterais, usando `100dvh` e `env(safe-area-inset-*)`.
-- **Áudio procedural sem arquivos externos**: efeitos sonoros e trilha ambiente sutil sintetizados em tempo real via Web Audio API, com controles independentes de volume.
-- **Configurações e temas persistidos**: modal nativo `<dialog>` com `closedby="any"`, três temas via variáveis CSS (`Obsidian`, `Carbon` e `Slate Light`), intensidade visual, partículas, vibração tátil, Ghost Piece, tela cheia e remapeamento interativo de teclas salvo em `localStorage`.
+- **Tetris**: motor padrão Guideline em grade `10 × 20` com gerador justo 7-bag, rotação SRS com wall kicks completos para `I` e `JLSTZ`, lock delay de `500 ms` (15 resets), Hold, Ghost Piece, Combo consecutivo e Back-to-Back Tetris.
+- **Snake**: grade `20 × 20` com controles responsivos no teclado, toque e swipe, além de agente de IA que planeja rotas completas até a maçã evitando colisões.
+- **Breakout**: arena clássica de quebra de tijolos com física de rebote por ângulo de impacto na raquete, múltiplas fases, vidas, arraste direto na tela ou no trackpad remoto e agente de IA por jogada de rebote.
+- **Página inicial (`ARCADE.`)**: catálogo com recordes individuais salvos por jogo, botão de abertura direta com IA e roteamento por hash (`#/`, `#/tetris`, `#/snake`, `#/breakout`, `#/remote/<SALA>`).
+
+## Controle no celular via QR code
+
+O botão **Celular** no cabeçalho abre um modal com QR code na rede Wi-Fi local. Ao escanear com a câmera do celular, sem instalar nenhum app, o navegador abre um gamepad adaptado automaticamente ao jogo ativo no computador:
+
+- **Troca automática de layout**: botões de movimento com press/release (DAS/ARR), Hold, giros e Drop no Tetris; D-pad em cruz com suporte a swipe no Snake; trackpad horizontal contínuo e botão Lançar no Breakout.
+- **Controle total da sessão**: escolha de jogo, início, pausa, reinício e retorno à tela inicial direto pelo celular.
+- **Experiência mobile dedicada**: layout em `100dvh` com `env(safe-area-inset-*)`, Screen Wake Lock para manter a tela acesa e vibração tátil sincronizada com eventos da partida.
+- **Baixa latência em rede local**: relay WebSocket dedicado em `/api/remote/ws` com detecção automática dos IPs Wi-Fi em `/api/remote/info`.
 
 ## Agente de IA em tempo real
 
-O botão **IA** no cabeçalho abre o painel de decisões ao vivo. A cada peça, o gerador enumera todas as posições finais legais (incluindo Hold quando disponível), envia o estado ao provedor escolhido, desenha o contorno tracejado ciano do alvo no tabuleiro e executa a sequência de comandos passo a passo via `engine.dispatch()` enquanto a gravidade continua ativa.
+O botão **IA** no cabeçalho abre o painel de decisões ao vivo em qualquer jogo. A cada decisão, o sistema apresenta opções neutras em ordem aleatória ao provedor selecionado, desenha o alvo planejado no tabuleiro e executa as ações enquanto o jogo segue em tempo real.
 
 ![Agente de IA jogando em tempo real com probabilidades e logs ao vivo](./docs/screenshots/desktop-ai-agent.png)
 
@@ -22,34 +30,36 @@ O botão **IA** no cabeçalho abre o painel de decisões ao vivo. A cada peça, 
 
 | Provedor | Endpoint e modelo | Como funciona |
 | --- | --- | --- |
-| **OpenAI Decisions** | `POST /v1/decisions` com `gpt-6-luna` | Avalia três perguntas tipadas (`best_move`, `strategy_goal` e `board_danger`) em uma chamada com `output_tokens: 0`, prompt caching explícito e barras de probabilidade calibradas no log. |
+| **OpenAI Decisions** | `POST /v1/decisions` com `gpt-6-luna` | Avalia perguntas tipadas (`best_move`, `strategy_goal` e `board_danger`) em uma chamada com `output_tokens: 0`, prompt caching explícito e barras de probabilidade calibradas no log. |
 | **Gemini Decisions** | `POST /v1beta/decisions` com `gemini-decision-1` | Integração direta com a [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) avaliando `best_move` (`choice`), `strategy_goal` (`choice`) e `board_danger` (`noul`) em uma única passagem com `0 output tokens` e probabilidades calibradas. |
 | **OpenAI Responses** | `POST /v1/responses` com `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-5-mini` ou slug customizado | Streaming SSE com `json_schema` estrito e execução antecipada assim que `moveId` chega no stream. |
-| **LM Studio (local)** | `http://127.0.0.1:1234/v1/chat/completions` (ex.: `jebadiah-4b-v2`) | Autodescoberta de modelos carregados, suporte a `reasoning_effort` (`Rápido`, `Baixo`, `Médio`), serialização para GPU local de slot único e extração de blocos `<think>`. |
-| **Local (heurístico)** | Execução 100% no navegador (`heuristic-v1`) | Avalia linhas limpas, buracos, altura e relevo sem chamadas externas e exibe probabilidades softmax para testes sem custo. |
+| **LM Studio (local)** | `http://127.0.0.1:1234` (`/v1/chat/completions` e `/v1/decisions`) | Autodescoberta de modelos carregados, suporte a modelos de decisão, `reasoning_effort` (`Rápido`, `Baixo`, `Médio`), serialização para GPU local e extração de blocos `<think>`. |
+| **Local (heurístico)** | Execução 100% no navegador (`heuristic-v1`) | Política heurística sem chamadas externas com probabilidades softmax para testes imediatos. |
 
-## Experiência mobile
+## Experiência mobile e responsiva
 
-O layout mobile separa o cabeçalho compacto, a faixa horizontal de pontuação com mini previews de Hold e Next, o tabuleiro centralizado de células quadradas e os botões touch com suporte a pressionamento contínuo (DAS/ARR) e vibração opcional.
+Os jogos se adaptam a desktop, tablet e celular em retrato ou paisagem, com Canvas 2D HiDPI a 60fps, áudio procedural em Web Audio API e três temas persistidos (`Obsidian`, `Carbon` e `Slate Light`).
 
 <p align="center">
-  <img src="./docs/screenshots/mobile-portrait.png" alt="Layout mobile retrato do TETRIS. com controles touch" width="320" />
+  <img src="./docs/screenshots/mobile-portrait.png" alt="Layout mobile retrato do ARCADE. com controles touch" width="320" />
 </p>
 
 ## Como executar
 
 ### Requisitos
 
-- Node.js 20 ou superior (testado em Node `v24.14.0`).
+- Node.js 20 ou superior.
 
 ### Instalação e desenvolvimento
 
 ```sh
+git clone https://github.com/Joaovsr/arcade.git
+cd arcade
 npm install
 npm run dev
 ```
 
-Abra o endereço exibido pelo Vite (padrão `http://localhost:5173`).
+Abra o endereço exibido pelo Vite (padrão `http://localhost:5173`). Para usar o celular como controle, mantenha computador e celular no mesmo Wi-Fi e clique em **Celular** no topo da tela.
 
 ### Configurar OpenAI, Gemini e LM Studio
 
@@ -59,7 +69,7 @@ Copie `.env.example` para `.env.local` na raiz do projeto:
 cp .env.example .env.local
 ```
 
-Edite `.env.local` com a sua chave (o arquivo é ignorado pelo Git):
+Edite `.env.local` com as suas chaves (o arquivo é ignorado pelo Git):
 
 ```env
 OPENAI_API_KEY=sk-...
@@ -67,63 +77,41 @@ OPENAI_MODEL=gpt-6.1-terra
 GEMINI_API_KEY=AIza...
 GEMINI_DECISIONS_MODEL=gemini-decision-1
 LM_STUDIO_URL=http://127.0.0.1:1234
-LM_STUDIO_MODEL=jebadiah-4b-v2
+LM_STUDIO_MODEL=
 ```
-
-- **OpenAI Decisions (`gpt-6-luna`)** e **OpenAI Responses**: funcionam automaticamente após reiniciar o `npm run dev` com `OPENAI_API_KEY` definida.
-- **Gemini Decisions (`gemini-decision-1`)**: funciona automaticamente após reiniciar o `npm run dev` com `GEMINI_API_KEY` (ou `GOOGLE_API_KEY`) definida.
-- **LM Studio**: carregue o modelo (por exemplo `jebadiah-4b-v2`), inicie o **Local Server** na porta `1234`, abra a aba **LM Studio** no painel de IA e clique em **Atualizar**.
 
 ### Scripts disponíveis
 
 | Comando | Ação |
 | --- | --- |
-| `npm run dev` | Inicia o servidor Vite com o proxy local de IA (`/api/ai/*`). |
-| `npm run build` | Executa `tsc -b` e gera o bundle de produção em `dist/`. |
-| `npm run preview` | Serve `dist/` localmente com o mesmo middleware de IA. |
+| `npm run dev` | Inicia o servidor Vite exposto na rede local com proxy de IA (`/api/ai/*`) e relay do controle remoto (`/api/remote/*`). |
+| `npm run build` | Executa `tsc -b` e gera o bundle de produção em `dist/` com carregamento preguiçoso por tela. |
+| `npm run preview` | Serve `dist/` na rede local com os mesmos middlewares de IA e controle remoto. |
 | `npm run typecheck` | Executa checagem estrita de tipos (`tsc --noEmit`). |
-| `npm test` | Roda a suíte Vitest (3 arquivos, 39 testes de motor, persistência e IA). |
-
-## Controles padrão
-
-Todos os atalhos podem ser remapeados em **Configurações**.
-
-| Ação | Tecla padrão |
-| --- | --- |
-| Mover para esquerda / direita | `←` / `→` |
-| Rotacionar sentido horário / anti-horário | `↑` / `Z` |
-| Acelerar queda (soft drop) | `↓` |
-| Queda instantânea (hard drop) | `Espaço` |
-| Armazenar peça (Hold) | `C` |
-| Pausar / continuar | `Esc` |
+| `npm test` | Roda a suíte Vitest (7 arquivos, 76 testes de motores, prompts, relay remoto, persistência e IA). |
 
 ## Arquitetura
 
 ```text
 server/
-└── openaiProxy.ts          # Middleware Vite: OpenAI Decisions, OpenAI Responses e LM Studio local
+├── openaiProxy.ts          # Middleware Vite: OpenAI Decisions, Gemini Decisions, Responses e LM Studio
+├── remoteRelay.ts          # Relay WebSocket local (/api/remote/ws) e descoberta de IP LAN (/api/remote/info)
+└── __tests__/              # Testes de prompts e do relay WebSocket
 
 src/
-├── engine/                 # Lógica pura do Tetris (zero dependência de React ou DOM)
-│   ├── types.ts            # Contratos de tabuleiro, peça, fases e eventos
-│   ├── tetrominoes.ts      # Matrizes 4x4, paleta e tabelas SRS de wall kicks
-│   ├── bag.ts              # Gerador 7-bag
-│   ├── scoring.ts          # Pontuação Guideline, combos, B2B e gravidade
-│   ├── TetrisEngine.ts     # Máquina de estados, colisão, lock delay, hold e ghost
-│   └── __tests__/          # Testes comportamentais do motor
-├── ai/                     # Agente de decisão desacoplado
-│   ├── types.ts            # Contratos de candidatos, decisões, probabilidades e logs
-│   ├── moveGenerator.ts    # Enumeração de jogadas legais e plano mínimo de ações
-│   ├── localHeuristic.ts   # Política heurística local
-│   ├── parseDecision.ts    # Parser estrito de borda e extração antecipada de moveId
-│   ├── AiController.ts     # Loop em tempo real, cancelamento de turnos expirados e SSE
-│   └── __tests__/          # Testes de geração de jogadas, parser e heurística
+├── platform/               # Tipos compartilhados, storage por jogo, transporte de IA, protocolo e cliente remoto
+├── engine/                 # Motor puro do Tetris Guideline (zero dependência de React ou DOM)
+├── ai/                     # Controlador de IA, gerador de jogadas e heurística do Tetris
+├── games/
+│   ├── registry.ts         # Catálogo de jogos disponíveis e próximos títulos
+│   ├── tetris/             # Tela preguiçosa do Tetris
+│   ├── snake/              # Motor, renderizador, planejador de rotas, IA, controles e tela do Snake
+│   └── breakout/           # Motor, renderizador, planejador de rebotes, IA, controles e tela do Breakout
 ├── input/                  # KeyboardController (DAS/ARR), TouchController e rótulos de tecla
 ├── audio/                  # AudioEngine procedural em Web Audio API
 ├── renderer/               # BoardRenderer, Tetromino, GhostPiece e ParticleSystem (Canvas 2D)
 ├── storage/                # Validação de borda e persistência em localStorage
-├── styles/                 # tokens.css (3 temas) e global.css (4 layouts responsivos)
-└── components/             # GameLayout, GameHeader, GameBoard, ScorePanel, HoldPanel,
-                            # NextPiecesPanel, LevelProgress, TouchControls, KeyboardHints,
-                            # GameOverlay, SettingsDialog, AiLogPanel, TetrominoPreview e Icons
+├── styles/                 # tokens.css (3 temas) e global.css (layouts desktop, mobile e gamepad remoto)
+└── components/             # HomeView, GameHeader, GameLayout, AiLogPanel, SettingsDialog,
+                            # RemoteConnectDialog, RemoteControllerView e Icons
 ```
