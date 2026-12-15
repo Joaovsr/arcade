@@ -722,24 +722,29 @@ function findSafeWeightedDirections(
 
   const dist = new Float64Array(GRID_SIZE);
   dist.fill(Infinity);
-  const visited = new Uint8Array(GRID_SIZE);
+  const frontier = new Set([startIdx]);
   const parent = new Int16Array(GRID_SIZE);
   parent.fill(-1);
   dist[startIdx] = 0;
 
-  for (let iter = 0; iter < GRID_SIZE; iter += 1) {
+  // Each step costs at least one, so Manhattan distance never overestimates.
+  while (frontier.size > 0) {
     let bestIdx = -1;
-    let bestDist = Infinity;
-    for (let i = 0; i < GRID_SIZE; i += 1) {
-      if (visited[i] === 0 && (dist[i] ?? Infinity) < bestDist) {
-        bestDist = dist[i] ?? Infinity;
+    let bestEstimate = Infinity;
+    for (const i of frontier) {
+      const remaining =
+        Math.abs(i % SNAKE_COLS - goal.x) + Math.abs(Math.floor(i / SNAKE_COLS) - goal.y);
+      const estimate = dist[i]! + remaining;
+      if (estimate < bestEstimate) {
+        bestEstimate = estimate;
         bestIdx = i;
       }
     }
-    if (bestIdx === -1 || bestIdx === goalIdx) {
+    if (bestIdx === goalIdx) {
       break;
     }
-    visited[bestIdx] = 1;
+    frontier.delete(bestIdx);
+    const bestDist = dist[bestIdx]!;
 
     const cx = bestIdx % SNAKE_COLS;
     const cy = (bestIdx - cx) / SNAKE_COLS;
@@ -754,7 +759,7 @@ function findSafeWeightedDirections(
         continue;
       }
       const nIdx = toIndex(nx, ny);
-      if (visited[nIdx] === 1 || (blocked[nIdx] === 1 && nIdx !== goalIdx)) {
+      if (blocked[nIdx] === 1 && nIdx !== goalIdx) {
         continue;
       }
       let stepCost = 1;
@@ -776,6 +781,7 @@ function findSafeWeightedDirections(
       if (candidateDist < (dist[nIdx] ?? Infinity)) {
         dist[nIdx] = candidateDist;
         parent[nIdx] = bestIdx;
+        frontier.add(nIdx);
       }
     }
   }
@@ -1079,6 +1085,9 @@ export function planSnakeRoutes(
     if (directions === null || directions.length === 0) {
       return;
     }
+    if (seenKeys.has(directions.join(','))) {
+      return;
+    }
     const simulated = simulateRoute(frame, directions, strategy, label);
     if (simulated === null) {
       return;
@@ -1205,11 +1214,6 @@ export function reanchorSnakeRoute(
     return null;
   }
 
-  const fullDirect = simulateRoute(liveFrame, chosen.directions, chosen.strategy, chosen.label);
-  if (fullDirect !== null) {
-    return { directions: fullDirect.directions, path: fullDirect.path };
-  }
-
   for (let i = 0; i < chosen.path.length; i += 1) {
     const pt = chosen.path[i];
     if (pt !== undefined && pt.x === liveHead.x && pt.y === liveHead.y) {
@@ -1222,6 +1226,11 @@ export function reanchorSnakeRoute(
         return { directions: sim.directions, path: sim.path };
       }
     }
+  }
+
+  const fullDirect = simulateRoute(liveFrame, chosen.directions, chosen.strategy, chosen.label);
+  if (fullDirect !== null) {
+    return { directions: fullDirect.directions, path: fullDirect.path };
   }
 
   if (options.allowReplan === false) {

@@ -423,6 +423,13 @@ describe('SnakeAiController', () => {
       stepId: 3,
     };
 
+    const turningRoute = {
+      ...bestRoute!,
+      directions: ['right', 'right', 'down'] as const,
+      path: [{ x: 6, y: 9 }, { x: 7, y: 9 }, { x: 7, y: 10 }],
+    };
+    expect(reanchorSnakeRoute(driftedFrame, turningRoute)?.directions).toEqual(['down']);
+
     const reanchored = reanchorSnakeRoute(driftedFrame, bestRoute!);
     expect(reanchored).not.toBeNull();
     expect(reanchored?.directions.length).toBe(5);

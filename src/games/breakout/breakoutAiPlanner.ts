@@ -1,5 +1,6 @@
 import type { AiDecisionMetrics, AiGoal, AiMoveProbability } from '../../ai/types';
 import {
+  BALL_BASE_SPEED,
   BALL_RADIUS,
   BRICK_COLS,
   BRICK_ROWS,
@@ -16,7 +17,9 @@ import {
 const MAX_BOUNCE_ANGLE_RAD = (64 * Math.PI) / 180;
 const SIM_STEP_SEC = 0.008;
 const MAX_INCOMING_STEPS = 420;
-const MAX_OUTGOING_STEPS = 260;
+const MAX_OUTGOING_STEPS = Math.ceil(
+  PADDLE_Y / (BALL_BASE_SPEED * Math.cos(MAX_BOUNCE_ANGLE_RAD) * SIM_STEP_SEC),
+);
 
 interface InterceptPrediction {
   readonly interceptX: number;
@@ -64,6 +67,10 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+function brickFieldBottom(bricks: readonly BreakoutBrick[]): number {
+  return bricks.reduce((bottom, brick) => Math.max(bottom, brick.y + brick.height), 0) + BALL_RADIUS;
+}
+
 function findBrickHit(
   x: number,
   y: number,
@@ -85,6 +92,7 @@ function findBrickHit(
 export function predictBallIntercept(frame: BreakoutRenderFrame): InterceptPrediction {
   const { ball, bricks } = frame;
   const targetY = PADDLE_Y - BALL_RADIUS;
+  const bottom = brickFieldBottom(bricks);
 
   if (ball.docked || (ball.vx === 0 && ball.vy === 0)) {
     return {
@@ -125,7 +133,7 @@ export function predictBallIntercept(frame: BreakoutRenderFrame): InterceptPredi
       path.push({ x, y });
     }
 
-    const brick = findBrickHit(x, y, bricks);
+    const brick = y <= bottom ? findBrickHit(x, y, bricks) : null;
     if (brick !== null) {
       const overlapLeft = x + BALL_RADIUS - brick.x;
       const overlapRight = brick.x + brick.width - (x - BALL_RADIUS);
@@ -171,6 +179,7 @@ function simulatePostBounce(
   speed: number,
   bricks: readonly BreakoutBrick[],
 ): OutgoingSimulation {
+  const bottom = brickFieldBottom(bricks);
   const angle = clamp(hitOffset, -1, 1) * MAX_BOUNCE_ANGLE_RAD;
   let x = startX;
   let y = PADDLE_Y - BALL_RADIUS - 0.5;
@@ -192,7 +201,7 @@ function simulatePostBounce(
       path.push({ x, y });
     }
 
-    const hit = findBrickHit(x, y, bricks);
+    const hit = y <= bottom ? findBrickHit(x, y, bricks) : null;
     if (hit !== null) {
       path.push({ x, y });
       return {
@@ -282,7 +291,7 @@ export function planBreakoutVolleys(
     const sim = simulatePostBounce(
       intercept.interceptX,
       actualOffset,
-      Math.max(frame.ball.speed, 355),
+      Math.max(frame.ball.speed, BALL_BASE_SPEED),
       frame.bricks,
     );
 

@@ -153,6 +153,6 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   lmStudioUrl: DEFAULT_LM_STUDIO_URL,
   lmStudioModel: DEFAULT_LM_STUDIO_MODEL,
   reasoningEffort: 'low',
-  realTimeGravity: true,
+  realTimeGravity: false,
   stepIntervalMs: 55,
 };

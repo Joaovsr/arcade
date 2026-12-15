@@ -36,8 +36,6 @@ import {
 
 const MAX_LOG_ENTRIES = 40;
 const STREAM_EMIT_INTERVAL_MS = 70;
-const LOCAL_STREAM_FIRST_CHUNK_MS = 30;
-const LOCAL_STREAM_TOTAL_MS = 160;
 const MAX_EXECUTION_STEPS = 24;
 const MIN_STEP_INTERVAL_MS = 10;
 const MAX_STEP_INTERVAL_MS = 500;
@@ -46,19 +44,6 @@ export interface AiControllerOptions {
   readonly engine: TetrisEngine;
   readonly initialConfig?: Partial<AiConfig>;
   readonly onTargetChange?: (target: ActivePiece | null) => void;
-}
-
-interface LocalStreamChunk {
-  readonly atMs: number;
-  readonly text: string;
-}
-
-interface LocalStreamState {
-  elapsedMs: number;
-  cursor: number;
-  readonly chunks: readonly LocalStreamChunk[];
-  readonly decision: AiDecision;
-  readonly metrics: AiDecisionMetrics;
 }
 
 interface ActiveTurn {
@@ -78,7 +63,6 @@ interface ActiveTurn {
   streamCompleted: boolean;
   settled: boolean;
   usage: AiTokenUsage | null;
-  localStream: LocalStreamState | null;
 }
 
 function clampStepInterval(value: number): number {
@@ -86,37 +70,6 @@ function clampStepInterval(value: number): number {
     return DEFAULT_AI_CONFIG.stepIntervalMs;
   }
   return Math.max(MIN_STEP_INTERVAL_MS, Math.min(MAX_STEP_INTERVAL_MS, Math.round(value)));
-}
-
-function buildLocalStreamChunks(moveId: number, decision: AiDecision): LocalStreamChunk[] {
-  const safeReason = decision.reason.replace(/\\/g, '\\\\').replace(/"/g, '\\"').trim();
-  const prefix = `{"moveId":${moveId},"goal":"${decision.goal}","reason":"`;
-  const words = safeReason.length > 0 ? safeReason.split(/\s+/) : [];
-
-  if (words.length === 0) {
-    return [
-      { atMs: LOCAL_STREAM_FIRST_CHUNK_MS, text: prefix },
-      { atMs: LOCAL_STREAM_TOTAL_MS, text: '"}' },
-    ];
-  }
-
-  const chunks: LocalStreamChunk[] = [{ atMs: LOCAL_STREAM_FIRST_CHUNK_MS, text: prefix }];
-  const spanMs = LOCAL_STREAM_TOTAL_MS - LOCAL_STREAM_FIRST_CHUNK_MS;
-
-  for (let index = 0; index < words.length; index += 1) {
-    const word = words[index];
-    if (word === undefined) {
-      continue;
-    }
-    const isLast = index === words.length - 1;
-    const prefixSpace = index === 0 ? '' : ' ';
-    const suffix = isLast ? '"}' : '';
-    const atMs =
-      LOCAL_STREAM_FIRST_CHUNK_MS + Math.round(((index + 1) / words.length) * spanMs);
-    chunks.push({ atMs, text: `${prefixSpace}${word}${suffix}` });
-  }
-
-  return chunks;
 }
 
 function parseDecisionFlexible(
@@ -179,7 +132,6 @@ export class AiController {
   private readonly listeners = new Set<(snapshot: AiSnapshot) => void>();
   private unsubscribeEngine: (() => void) | null;
   private readonly finishingControllers = new Set<AbortController>();
-  private readonly finishingLocalTurns = new Set<ActiveTurn>();
 
   private config: AiConfig;
   private modelExplicitlySet: boolean;
@@ -421,7 +373,6 @@ export class AiController {
     }
 
     const safeDelta = Number.isFinite(deltaMs) && deltaMs > 0 ? deltaMs : 0;
-    this.advanceFinishingLocalTurns(safeDelta);
 
     const frame = this.engine.getRenderFrame();
     const hud = this.engine.getHudSnapshot();
@@ -473,13 +424,8 @@ export class AiController {
       this.startTurn(currentPieceId, frame, hud);
     }
 
-    if (this.activeTurn !== null) {
-      if (this.activeTurn.localStream !== null) {
-        this.advanceLocalStream(this.activeTurn, safeDelta);
-      }
-      if (this.activeTurn !== null && this.activeTurn.chosenMove !== null) {
-        this.stepExecution(safeDelta);
-      }
+    if (this.activeTurn?.chosenMove) {
+      this.stepExecution(safeDelta);
     }
 
     const nextStatus: AiRuntimeStatus =
@@ -529,7 +475,6 @@ export class AiController {
       controller.abort();
     }
     this.finishingControllers.clear();
-    this.finishingLocalTurns.clear();
 
     this.setActiveTarget(null);
     this.engine.setGravityPaused(false);
@@ -578,7 +523,10 @@ export class AiController {
   }
 
   private syncGravityPause(): void {
-    const shouldPause = !this.config.realTimeGravity && this.status === 'thinking';
+    const waitingForModel =
+      this.config.enabled && this.config.provider === 'lmstudio' &&
+      this.activeTurn === null && this.finishingControllers.size > 0;
+    const shouldPause = !this.config.realTimeGravity && (this.status === 'thinking' || waitingForModel);
     this.engine.setGravityPaused(shouldPause);
   }
 
@@ -616,6 +564,7 @@ export class AiController {
     };
 
     const provider = this.config.provider;
+    const startedAt = performance.now();
     const candidates = generateCandidateMoves(
       context,
       provider === 'local' ? undefined : { mode: 'blind' },
@@ -628,7 +577,6 @@ export class AiController {
     const logId = this.nextLogId;
     this.nextLogId += 1;
 
-    const startedAt = performance.now();
     const modelLabel =
       provider === 'decisions'
         ? DECISIONS_MODEL
@@ -678,35 +626,23 @@ export class AiController {
       streamCompleted: false,
       settled: false,
       usage: null,
-      localStream: null,
     };
 
     this.activeTurn = turn;
     this.stepAccumulatorMs = this.config.stepIntervalMs;
     this.status = 'thinking';
-    this.syncGravityPause();
-    this.emitSnapshot(true);
-
     if (provider === 'local') {
       const decision = decideLocally(candidates, context);
       const matched = candidates.find((c) => c.id === decision.moveId) ?? candidates[0];
       if (matched === undefined) {
         return;
       }
-      turn.localStream = {
-        elapsedMs: 0,
-        cursor: 0,
-        chunks: buildLocalStreamChunks(matched.id, decision),
-        decision: {
-          moveId: matched.id,
-          goal: decision.goal,
-          reason: decision.reason,
-        },
-        metrics: buildLocalMetrics(candidates, matched),
-      };
+      this.handleDecisionsResult(turn, decision, buildLocalMetrics(candidates, matched), null, modelLabel);
       return;
     }
 
+    this.syncGravityPause();
+    this.emitSnapshot(true);
     const requestBody: AiDecideRequest = {
       model:
         provider === 'decisions'
@@ -1029,7 +965,7 @@ export class AiController {
       latencyMs,
       tokens: usage,
       decision: finalDecision,
-      metrics: metricsOverride ?? turn.localStream?.metrics ?? entry.metrics,
+      metrics: metricsOverride ?? entry.metrics,
       streamText: finalText.length > 0 ? finalText : entry.streamText,
     }));
 
@@ -1065,7 +1001,6 @@ export class AiController {
 
   private handleStaleOrInterruptedTurn(turn: ActiveTurn): void {
     turn.abortController.abort();
-    this.finishingLocalTurns.delete(turn);
     this.setActiveTarget(null);
     this.activeTurn = null;
 
@@ -1123,49 +1058,6 @@ export class AiController {
         latencyMs: entry.latencyMs ?? latencyMs,
         errorMessage: entry.decision !== null ? entry.errorMessage : 'Execução interrompida',
       }));
-    }
-  }
-
-  private advanceLocalStream(turn: ActiveTurn, deltaMs: number): void {
-    const local = turn.localStream;
-    if (local === null || turn.streamCompleted || turn.settled) {
-      return;
-    }
-
-    local.elapsedMs += deltaMs;
-    let appended = false;
-
-    while (local.cursor < local.chunks.length) {
-      const chunk = local.chunks[local.cursor];
-      if (chunk === undefined || chunk.atMs > local.elapsedMs) {
-        break;
-      }
-      turn.outputJsonText += chunk.text;
-      local.cursor += 1;
-      appended = true;
-    }
-
-    if (appended) {
-      this.updateLogEntry(turn.logId, (entry) => ({
-        ...entry,
-        streamText: turn.outputJsonText,
-      }));
-      this.tryLockInEarlyMove(turn);
-      this.scheduleStreamNotify();
-    }
-
-    if (local.cursor >= local.chunks.length) {
-      this.finishingLocalTurns.delete(turn);
-      this.handleStreamDone(turn, turn.outputJsonText, null);
-    }
-  }
-
-  private advanceFinishingLocalTurns(deltaMs: number): void {
-    if (this.finishingLocalTurns.size === 0) {
-      return;
-    }
-    for (const turn of Array.from(this.finishingLocalTurns)) {
-      this.advanceLocalStream(turn, deltaMs);
     }
   }
 
@@ -1277,8 +1169,6 @@ export class AiController {
         ...entry,
         status: 'done',
       }));
-    } else if (turn.localStream !== null) {
-      this.finishingLocalTurns.add(turn);
     } else {
       this.finishingControllers.add(turn.abortController);
     }

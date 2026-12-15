@@ -28,7 +28,6 @@ import {
   decideBreakoutLocally,
   formatBreakoutStateSummary,
   planBreakoutVolleys,
-  predictBallIntercept,
 } from './breakoutAiPlanner';
 import type { BreakoutEngine } from './BreakoutEngine';
 import {
@@ -215,9 +214,7 @@ export class BreakoutAiController {
       return;
     }
 
-    const prevProvider = this.config.provider;
-    const prevEnabled = this.config.enabled;
-    const prevLmUrl = this.config.lmStudioUrl;
+    const previous = this.config;
 
     if (patch.model !== undefined) {
       this.modelExplicitlySet = true;
@@ -251,7 +248,7 @@ export class BreakoutAiController {
           : this.config.stepIntervalMs,
     };
 
-    if (!this.config.enabled && prevEnabled) {
+    if (!this.config.enabled && previous.enabled) {
       this.singleVolleyMode = false;
       this.singleVolleyActive = false;
       this.cancelActiveTurn(false);
@@ -259,7 +256,7 @@ export class BreakoutAiController {
       this.engine.setPhysicsPausedForAi(false);
       this.setTarget(null);
       this.status = 'idle';
-    } else if (this.config.enabled && !prevEnabled) {
+    } else if (this.config.enabled && !previous.enabled) {
       this.singleVolleyMode = false;
       this.singleVolleyActive = false;
       if (this.status === 'error') {
@@ -268,20 +265,18 @@ export class BreakoutAiController {
       this.lastPlannedVolleyId = -1;
     }
 
-    if (patch.provider !== undefined && patch.provider !== prevProvider) {
+    if (
+      previous.provider !== this.config.provider ||
+      previous.model !== nextModel ||
+      previous.lmStudioUrl !== nextLmUrl ||
+      previous.lmStudioModel !== nextLmModel
+    ) {
       this.cancelActiveTurn(false);
       this.engine.setPhysicsPausedForAi(false);
       this.lastPlannedVolleyId = -1;
       if (this.status === 'error') {
         this.status = 'idle';
       }
-      if (patch.provider === 'lmstudio') {
-        void this.refreshLmStudioModels();
-      }
-    }
-
-    if (patch.lmStudioUrl !== undefined && nextLmUrl !== prevLmUrl) {
-      void this.refreshLmStudioModels(nextLmUrl);
     }
 
     this.syncPhysicsPause();
@@ -389,6 +384,7 @@ export class BreakoutAiController {
 
     if (frame.phase !== 'playing') {
       const hadState = this.activeTurn !== null || this.target !== null;
+      this.lastPlannedVolleyId = -1;
       this.cancelActiveTurn(false);
       this.singleVolleyMode = false;
       this.singleVolleyActive = false;
@@ -414,17 +410,6 @@ export class BreakoutAiController {
       return;
     }
 
-    if (
-      this.isAssisted() &&
-      this.activeTurn !== null &&
-      this.activeTurn.appliedPlan === null &&
-      this.config.realTimeGravity &&
-      !this.singleVolleyMode
-    ) {
-      const safeIntercept = predictBallIntercept(frame);
-      this.engine.setTargetPaddleX(safeIntercept.interceptX);
-    }
-
     const waitSingleSlotLm =
       this.config.provider === 'lmstudio' && this.finishingControllers.size > 0;
     const readyForVolleyPlan =
@@ -434,10 +419,9 @@ export class BreakoutAiController {
       frame.ball.vy > 0 &&
       readyForVolleyPlan &&
       frame.volleyId !== this.lastPlannedVolleyId &&
-      this.activeTurn === null &&
-      !waitSingleSlotLm;
+      this.activeTurn === null;
 
-    if (needsPlan) {
+    if (needsPlan && !waitSingleSlotLm) {
       if (this.singleVolleyMode && this.singleVolleyActive) {
         this.singleVolleyMode = false;
         this.singleVolleyActive = false;
@@ -463,7 +447,7 @@ export class BreakoutAiController {
       this.emitSnapshot(true);
     }
 
-    this.syncPhysicsPause();
+    this.syncPhysicsPause(needsPlan && waitSingleSlotLm);
 
     if (this.pendingStreamEmit && performance.now() - this.lastEmitAt >= STREAM_EMIT_INTERVAL_MS) {
       this.emitSnapshot(true);
@@ -514,6 +498,9 @@ export class BreakoutAiController {
       }
       this.emitSnapshot(true);
     } else if (event.kind === 'paddleHit') {
+      if (this.activeTurn && !this.activeTurn.appliedPlan) {
+        this.handleStaleTurn(this.activeTurn, 'Bola já rebateu antes da resposta');
+      }
       if (this.singleVolleyMode && this.singleVolleyActive) {
         this.singleVolleyMode = false;
         this.singleVolleyActive = false;
@@ -538,22 +525,17 @@ export class BreakoutAiController {
     this.onTargetChange?.(next);
   }
 
-  private isAssisted(): boolean {
-    return this.config.provider === 'local';
-  }
-
-  private syncPhysicsPause(): void {
-    const frame = this.engine.getRenderFrame();
+  private syncPhysicsPause(waitingForModel = false): void {
     const isThinking = this.activeTurn !== null && this.activeTurn.appliedPlan === null;
     const shouldPause =
-      frame.phase === 'playing' &&
-      isThinking &&
+      (isThinking || waitingForModel) &&
       (!this.config.realTimeGravity || this.singleVolleyMode);
     this.engine.setPhysicsPausedForAi(shouldPause);
   }
 
   private startVolleyTurn(frame: BreakoutRenderFrame): void {
     const provider = this.config.provider;
+    const startedAt = performance.now();
     const plans = planBreakoutVolleys(
       frame,
       provider === 'local' ? undefined : { mode: 'blind' },
@@ -566,7 +548,6 @@ export class BreakoutAiController {
     this.turnSeq += 1;
     const logId = this.nextLogId;
     this.nextLogId += 1;
-    const startedAt = performance.now();
     const modelLabel =
       provider === 'decisions'
         ? DECISIONS_MODEL
@@ -716,7 +697,7 @@ export class BreakoutAiController {
     if (live.phase !== 'playing') {
       return;
     }
-    if (live.volleyId !== turn.volleyId && live.ball.vy < 0) {
+    if (live.volleyId !== turn.volleyId) {
       this.handleStaleTurn(turn, 'Bola já rebateu antes da resposta');
       return;
     }
@@ -795,8 +776,7 @@ export class BreakoutAiController {
       };
     }
 
-    const latencyMs =
-      result.data.latencyMs ?? Math.max(1, Math.round(performance.now() - turn.startedAt));
+    const latencyMs = Math.max(1, Math.round(performance.now() - turn.startedAt));
     this.latencySumMs += latencyMs;
     this.latencyCount += 1;
 

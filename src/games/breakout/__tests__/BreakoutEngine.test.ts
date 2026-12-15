@@ -153,6 +153,15 @@ describe('Breakout AI planner and controller', () => {
     expect(summary).toContain('InterceptX:');
   });
 
+  it('traces sharp rebounds through a clear lane all the way to the ceiling', () => {
+    const engine = new BreakoutEngine();
+    engine.start();
+    const frame = engine.getRenderFrame();
+    const plans = planBreakoutVolleys({ ...frame, bricks: [] });
+    expect(plans.find((plan) => plan.strategy === 'sharp_left')?.reachesTopGap).toBe(true);
+    expect(plans.find((plan) => plan.strategy === 'sharp_right')?.reachesTopGap).toBe(true);
+  });
+
   it('plays multiple volleys in local mode, breaking bricks with 1 decision per volley', () => {
     const engine = new BreakoutEngine({ rng: createFixedRng(0.42) });
     let lastTarget: BreakoutAiTarget | null = null;

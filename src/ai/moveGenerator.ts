@@ -2,7 +2,6 @@ import { getPieceCells, getSpawnPosition } from '../engine/tetrominoes';
 import {
   BOARD_COLS,
   BOARD_HIDDEN_ROWS,
-  BOARD_TOTAL_ROWS,
   BOARD_VISIBLE_ROWS,
   type ActivePiece,
   type BoardGrid,
@@ -57,7 +56,7 @@ export function formatBoardAscii(grid: BoardGrid): string {
 }
 
 function measureBoard(grid: BoardGrid): BoardMetrics {
-  const heights: number[] = Array.from<number>({ length: BOARD_COLS }).fill(0);
+  const heights: number[] = new Array<number>(BOARD_COLS).fill(0);
   let totalHoles = 0;
 
   for (let col = 0; col < BOARD_COLS; col += 1) {
@@ -128,7 +127,7 @@ function canPlaceVisible(
 }
 
 function createEmptyRow(): Cell[] {
-  return Array.from<Cell>({ length: BOARD_COLS }).fill(null);
+  return new Array<Cell>(BOARD_COLS).fill(null);
 }
 
 function simulatePlacement(
@@ -138,43 +137,23 @@ function simulatePlacement(
   targetX: number,
   landingY: number,
 ): { readonly board: BoardGrid; readonly linesCleared: number } {
-  const fullBoard: Cell[][] = [];
-  for (let row = 0; row < BOARD_HIDDEN_ROWS; row += 1) {
-    fullBoard.push(createEmptyRow());
-  }
-  for (let row = 0; row < BOARD_VISIBLE_ROWS; row += 1) {
-    const sourceRow = grid[row];
-    const clonedRow: Cell[] = Array.from({ length: BOARD_COLS }, (_, col): Cell => {
-      const cell = sourceRow?.[col];
-      return cell ?? null;
-    });
-    fullBoard.push(clonedRow);
-  }
-
+  // Only rows touched by this placement need a writable copy.
+  const board = [...Array.from({ length: BOARD_HIDDEN_ROWS }, createEmptyRow), ...grid];
   for (const cell of cells) {
-    const boardX = targetX + cell.x;
-    const boardY = landingY + cell.y + BOARD_HIDDEN_ROWS;
-    const targetRow = fullBoard[boardY];
-    if (targetRow !== undefined && boardX >= 0 && boardX < BOARD_COLS) {
-      targetRow[boardX] = piece;
+    const y = landingY + cell.y + BOARD_HIDDEN_ROWS;
+    const row = board[y];
+    if (row) {
+      const updated = row.slice();
+      updated[targetX + cell.x] = piece;
+      board[y] = updated;
     }
   }
 
-  const remainingRows: Cell[][] = [];
-  let linesCleared = 0;
-  for (let row = 0; row < BOARD_TOTAL_ROWS; row += 1) {
-    const currentRow = fullBoard[row];
-    if (currentRow !== undefined && currentRow.every((cell) => cell !== null)) {
-      linesCleared += 1;
-    } else if (currentRow !== undefined) {
-      remainingRows.push(currentRow);
-    }
-  }
-
-  const freshRows = Array.from({ length: linesCleared }, () => createEmptyRow());
-  const nextFullBoard = [...freshRows, ...remainingRows];
+  const remainingRows = board.filter((row) => row.includes(null));
+  const linesCleared = board.length - remainingRows.length;
+  const freshRows = Array.from({ length: linesCleared }, createEmptyRow);
   return {
-    board: nextFullBoard.slice(BOARD_HIDDEN_ROWS),
+    board: [...freshRows, ...remainingRows].slice(BOARD_HIDDEN_ROWS),
     linesCleared,
   };
 }

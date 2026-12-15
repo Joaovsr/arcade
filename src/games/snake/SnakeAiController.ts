@@ -62,7 +62,7 @@ const SNAKE_SYSTEM_GUIDE = [
   'You are an expert real-time Snake AI on an 18x18 grid (x=0..17 left-to-right, y=0..17 top-to-bottom).',
   'Board legend: H = head, o = body, T = tail, * = apple, . = empty.',
   'Each option is a complete multi-step route sequence written as compressed directional runs starting from the head (e.g., "3→ 2↓"); a route reaching the apple stops there and grows the snake by 1.',
-  'Simulate the candidate routes on the board yourself and choose the moveId that collects the apple without trapping the snake afterwards.',
+  'After each route, apple indicates growth, space counts reachable cells and tail indicates a path to the tail. Prefer short apple routes with an escape path. If trapped, keep space and follow the tail.',
 ].join(' ');
 
 const SNAKE_DANGER_INSTRUCTION =
@@ -85,6 +85,7 @@ interface ActiveSnakeRouteTurn {
   readonly logId: number;
   readonly turnNumber: number;
   readonly startedAt: number;
+  readonly stepId: number;
   readonly foodKey: string;
   readonly routes: readonly SnakeRoutePlan[];
   readonly routeIds: ReadonlySet<number>;
@@ -516,7 +517,7 @@ export class SnakeAiController {
       this.emitSnapshot(true);
     }
 
-    this.syncAutoStepPause();
+    this.syncAutoStepPause(shouldRun && waitSingleSlotLm && !isExecutingPlan);
 
     if (this.pendingStreamEmit && performance.now() - this.lastEmitAt >= STREAM_EMIT_INTERVAL_MS) {
       this.emitSnapshot(true);
@@ -611,18 +612,17 @@ export class SnakeAiController {
     return this.config.provider === 'local';
   }
 
-  private syncAutoStepPause(): void {
-    const frame = this.engine.getRenderFrame();
+  private syncAutoStepPause(waitingForModel = false): void {
     const isThinking = this.activeTurn !== null && this.activeTurn.appliedRoute === null;
     const shouldPause =
-      frame.phase === 'playing' &&
-      isThinking &&
+      (isThinking || waitingForModel) &&
       (!this.config.realTimeGravity || this.singleRouteMode);
     this.engine.setAutoStepPaused(shouldPause);
   }
 
   private startRouteTurn(frame: SnakeRenderFrame): void {
     const provider = this.config.provider;
+    const startedAt = performance.now();
     const routes = planSnakeRoutes(
       frame,
       provider === 'local' ? undefined : { mode: 'blind' },
@@ -634,7 +634,6 @@ export class SnakeAiController {
     this.turnSeq += 1;
     const logId = this.nextLogId;
     this.nextLogId += 1;
-    const startedAt = performance.now();
     const modelLabel =
       provider === 'decisions'
         ? DECISIONS_MODEL
@@ -678,6 +677,7 @@ export class SnakeAiController {
       logId,
       turnNumber: this.turnSeq,
       startedAt,
+      stepId: frame.stepId,
       foodKey: getFoodKey(frame),
       routes,
       routeIds: new Set(routes.map((route) => route.id)),
@@ -729,7 +729,7 @@ export class SnakeAiController {
     const genericOptions: GenericAiOption[] = routes.map((route) => ({
       id: route.id,
       label: `Rota ${route.id} (${route.steps}p)`,
-      description: `seq=${route.sequenceCompact} end=(${route.targetCell.x},${route.targetCell.y})`,
+      description: `seq=${route.sequenceCompact} end=(${route.targetCell.x},${route.targetCell.y}) apple=${route.eatsFood} space=${route.postReachableCells} tail=${route.postCanReachTail}`,
       dangerHint: route.isSafe ? (route.postCanReachTail ? 0.1 : 0.65) : 0.98,
     }));
 
@@ -788,9 +788,9 @@ export class SnakeAiController {
       return;
     }
 
-    const anchored = reanchorSnakeRoute(liveFrame, chosen, {
-      allowReplan: this.isAssisted(),
-    });
+    const anchored = liveFrame.stepId === turn.stepId && chosen.isSafe
+      ? chosen
+      : reanchorSnakeRoute(liveFrame, chosen, { allowReplan: this.isAssisted() });
     if (anchored === null || anchored.directions.length === 0) {
       this.handleStaleTurn(turn, 'Rota expirou durante o movimento em tempo real');
       return;
@@ -878,8 +878,7 @@ export class SnakeAiController {
         return;
       }
 
-      const latencyMs =
-        result.data.latencyMs ?? Math.max(1, Math.round(performance.now() - turn.startedAt));
+      const latencyMs = Math.max(1, Math.round(performance.now() - turn.startedAt));
       if (result.data.usage !== null) {
         this.totalTokens = {
           input: this.totalTokens.input + result.data.usage.input,
