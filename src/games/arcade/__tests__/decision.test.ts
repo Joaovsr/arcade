@@ -46,3 +46,43 @@ it('rejects unknown moves and keeps local decisions offline', async () => {
   expect(request).not.toHaveBeenCalled();
   await expect(decide(game, choices, DEFAULT_AI_CONFIG, signal)).rejects.toThrow('inválida');
 });
+
+function event(name: string, data: unknown) {
+  return `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+it.each(['responses', 'lmstudio'] as const)('acts once before %s finishes and keeps the original move in the log', async provider => {
+  const game = new Orbit();
+  const choices = game.choices();
+  const early = vi.fn();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
+  vi.stubGlobal('fetch', async () => new Response(body));
+  const request = decide(game, choices, { ...DEFAULT_AI_CONFIG, provider }, new AbortController().signal, undefined, early);
+  const encode = new TextEncoder();
+  stream.enqueue(encode.encode(event('delta', { delta: '{"moveId":0' }) + event('delta', { delta: ',' })));
+  await vi.waitFor(() => expect(early).toHaveBeenCalledWith(choices[0]));
+  const usage = { input: 8, output: 2 };
+  stream.enqueue(encode.encode(event('delta', { delta: '"reason":"ok"}' }) +
+    event('done', { decision: { moveId: 1, reason: 'Outra jogada' }, usage, metrics: { confidence: 0.75 } })));
+  stream.close();
+  const result = await request;
+  expect(early).toHaveBeenCalledTimes(1);
+  expect(result.choice).toEqual(choices[0]);
+  expect(result.decision.moveId).toBe(0);
+  expect(result.decision.reason).not.toBe('Outra jogada');
+  expect(result.usage).toEqual(usage);
+  expect(result.metrics?.confidence).toBe(0.75);
+});
+
+it('does not commit the valid prefix of an out-of-range index', async () => {
+  const game = new Rally();
+  const early = vi.fn();
+  const body = event('delta', { delta: '{"moveId":1' }) + event('delta', { delta: '99}' }) +
+    event('done', { decision: { moveId: 199 } });
+  vi.stubGlobal('fetch', async () => new Response(body));
+  const config = { ...DEFAULT_AI_CONFIG, provider: 'responses' as const };
+  await expect(decide(game, game.choices(), config, new AbortController().signal, undefined, early))
+    .rejects.toThrow('inválida');
+  expect(early).not.toHaveBeenCalled();
+});
