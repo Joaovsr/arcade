@@ -175,32 +175,32 @@ function BreakoutOverlay({
         {phase.kind === 'gameover' && (
           <>
             {phase.isNewRecord && (
-              <div className="overlay-record-badge">
+              <div className="record-badge">
                 <TrophyIcon size={13} />
-                Novo recorde
+                <span>Novo recorde</span>
               </div>
             )}
             <h2 className="overlay-title">Fim de jogo</h2>
-            <div className="overlay-summary">
-              <div className="summary-item">
-                <span className="summary-label">Pontuação</span>
-                <span className="summary-value tabular">
+            <div className="gameover-grid">
+              <div className="gameover-stat">
+                <span className="gameover-stat-label">Pontuação</span>
+                <span className="gameover-stat-value">
                   {numberFormatter.format(stats.score)}
                 </span>
               </div>
-              <div className="summary-item">
-                <span className="summary-label">Fase</span>
-                <span className="summary-value tabular">{stats.level}</span>
+              <div className="gameover-stat">
+                <span className="gameover-stat-label">Fase</span>
+                <span className="gameover-stat-value">{stats.level}</span>
               </div>
-              <div className="summary-item">
-                <span className="summary-label">Tijolos</span>
-                <span className="summary-value tabular">
+              <div className="gameover-stat">
+                <span className="gameover-stat-label">Tijolos</span>
+                <span className="gameover-stat-value">
                   {numberFormatter.format(stats.bricksBroken)}
                 </span>
               </div>
-              <div className="summary-item">
-                <span className="summary-label">Tempo</span>
-                <span className="summary-value tabular">{formatElapsed(stats.elapsedMs)}</span>
+              <div className="gameover-stat">
+                <span className="gameover-stat-label">Tempo</span>
+                <span className="gameover-stat-value">{formatElapsed(stats.elapsedMs)}</span>
               </div>
             </div>
             <div className="overlay-actions">

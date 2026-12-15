@@ -859,6 +859,31 @@ button {
   font-variant-numeric: tabular-nums;
 }
 
+@media (max-height: 440px) and (orientation: landscape) {
+  .stage-main-breakout .game-overlay:has(.gameover-grid) {
+    padding: 6px;
+    overflow-y: auto;
+    align-items: safe center;
+
+    .overlay-card {
+      padding: 10px;
+      gap: 8px;
+    }
+
+    .gameover-stat {
+      padding: 6px 4px;
+    }
+
+    .gameover-stat-label {
+      letter-spacing: normal;
+    }
+
+    .btn {
+      padding-inline: 6px;
+    }
+  }
+}
+
 .overlay-actions {
   display: flex;
   flex-direction: column;
