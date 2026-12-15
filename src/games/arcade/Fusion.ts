@@ -116,9 +116,9 @@ export class Fusion {
     return true;
   }
 
-  choices() {
+  choices(rankLocally = true) {
     if (this.ended) return [];
-    const occupied = this.cells.filter(Boolean).length;
+    const occupied = rankLocally ? this.cells.filter(Boolean).length : 0;
     const depth = occupied >= 13 ? 3 : occupied >= 9 ? 2 : 1;
     return directions.flatMap(dir => {
       const result = slide(this.cells, dir);
@@ -128,7 +128,7 @@ export class Fusion {
         target: dir.target,
         label: dir.label,
         description: `+${gain * (this.combo + 1)} pontos. Antes da próxima peça: ${board.join(' ')}`,
-        merit: expectedValue(board, this.next, depth) + 0.1 * evaluate(board),
+        merit: rankLocally ? expectedValue(board, this.next, depth) + 0.1 * evaluate(board) : 0,
       }];
     });
   }

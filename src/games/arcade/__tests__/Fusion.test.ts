@@ -37,6 +37,15 @@ describe('Fusão 2048', () => {
     expect(game.choices()).toEqual([]);
   });
 
+  it('offers external models the same legal moves without local rankings', () => {
+    const game = new Fusion(() => 0);
+    game.cells = [128, 64, 32, 16, 8, 4, 2, 8, 4, 8, 16, 2, 2, 4, 4, 8];
+    const local = game.choices();
+    expect(local.map(move => move.target)).toEqual(['left', 'right']);
+    expect(new Set(local.map(move => move.merit)).size).toBe(2);
+    expect(game.choices(false)).toEqual(local.map(move => ({ ...move, merit: 0 })));
+  });
+
   it('prioritizes a winning move and stops at 2048', () => {
     const game = new Fusion(() => 0);
     game.cells[0] = game.cells[4] = 1024;

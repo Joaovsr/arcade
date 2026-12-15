@@ -65,7 +65,7 @@ export function useArcadeAi() {
     const state = pilot.current;
     state.turn = game.turn;
     const startedAt = performance.now();
-    const choices = game.choices();
+    const choices = game.choices(config.provider === 'local');
     if (!choices.length) return;
     const controller = new AbortController();
     state.pending = controller;
