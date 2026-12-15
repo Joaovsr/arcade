@@ -7,7 +7,7 @@ Jogue **Tetris**, **Snake**, **Breakout**, **Rali Neon**, **Fusão 2048** e **Ó
 ## Jogos disponíveis
 
 - **Tetris**: motor padrão Guideline em grade `10 × 20` com gerador justo 7-bag, rotação SRS com wall kicks completos para `I` e `JLSTZ`, lock delay de `500 ms` (15 resets), Hold, Ghost Piece, Combo consecutivo e Back-to-Back Tetris.
-- **Snake**: grade `20 × 20` com controles responsivos no teclado, toque e swipe, além de agente de IA que planeja rotas completas até a maçã evitando colisões.
+- **Snake**: grade `18 × 18` com controles responsivos no teclado, toque e swipe, além de agente de IA que planeja rotas completas até a maçã evitando colisões.
 - **Breakout**: arena clássica de quebra de tijolos com física de rebote por ângulo de impacto na raquete, múltiplas fases, vidas, arraste direto na tela ou no trackpad remoto e agente de IA por jogada de rebote.
 - **Rali Neon** (`#/pong`). Use ← e → para mover a raquete e Espaço para sacar. Mova a raquete ao rebater para aplicar efeito. Passar pelo portal dourado dobra os pontos do lance. Vence quem chega a 9.
 - **Fusão 2048** (`#/2048`). Use as setas ou deslize para juntar números iguais. O painel mostra a próxima peça. Fusões em jogadas consecutivas multiplicam a pontuação. Forme 2048 para vencer.
@@ -26,6 +26,8 @@ O botão **Celular** no cabeçalho abre um modal com QR code na rede Wi-Fi local
 ## Agente de IA em tempo real
 
 O botão **IA** abre o painel de decisões. No Rali Neon, na Fusão 2048 e em Órbita, o provedor inicial é **Local**. Use **1 jogada** para experimentar uma decisão ou **Ativar IA** para jogar em sequência. Ao selecionar um provedor externo, cada decisão pode gerar uma chamada cobrada pelo provedor.
+
+Em **Por turnos** (padrão), o jogo espera a decisão para que a peça, a cobra ou a bola permaneça na posição analisada. Em **Tempo real**, o jogo continua durante a consulta e a resposta pode chegar tarde. Troque de modo em **IA → Ajustes**. Ao ativar a IA, os ajustes se recolhem para dar espaço ao histórico de jogadas. No celular, o painel compacto fica abaixo ou ao lado do tabuleiro.
 
 ![Agente de IA jogando em tempo real com probabilidades e logs ao vivo](./docs/screenshots/desktop-ai-agent.png)
 

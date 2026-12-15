@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useState } from 'react';
 import type { GameId } from '../platform/types';
 import {
   DECISIONS_MODEL,
@@ -21,6 +21,7 @@ import {
   CloseIcon,
   PauseIcon,
   PlayIcon,
+  SettingsIcon,
   StepForwardIcon,
   TerminalIcon,
   TrashIcon,
@@ -180,13 +181,12 @@ export function AiLogPanel({
   const lmUrlId = useId();
   const lmModelSelectId = useId();
   const lmModelInputId = useId();
-  const realTimeId = useId();
   const speedId = useId();
 
   const [modelDraft, setModelDraft] = useState(config.model);
   const [lmUrlDraft, setLmUrlDraft] = useState(config.lmStudioUrl);
   const [lmModelDraft, setLmModelDraft] = useState(config.lmStudioModel);
-  const [now, setNow] = useState(() => performance.now());
+  const [controlsOpen, setControlsOpen] = useState(!config.enabled);
 
   useEffect(() => {
     setModelDraft(config.model);
@@ -200,29 +200,11 @@ export function AiLogPanel({
     setLmModelDraft(config.lmStudioModel);
   }, [config.lmStudioModel]);
 
-  const hasThinkingEntry = logs.some((entry) => entry.status === 'thinking');
-
-  useEffect(() => {
-    if (!hasThinkingEntry) {
-      return;
-    }
-    setNow(performance.now());
-    const intervalId = window.setInterval(() => {
-      setNow(performance.now());
-    }, 50);
-    return () => window.clearInterval(intervalId);
-  }, [hasThinkingEntry]);
-
-  const orderedLogs = useMemo(() => {
-    if (logs.length <= 1) {
-      return logs;
-    }
-    return [...logs].sort((a, b) => b.id - a.id);
-  }, [logs]);
-
   const selectValue = isPresetModel(config.model) ? config.model : CUSTOM_MODEL_VALUE;
   const totalTokenCount = totalTokens.input + totalTokens.output;
   const isBusy = status === 'thinking' || status === 'executing';
+  const providerLabel = PROVIDER_OPTIONS.find((option) => option.value === config.provider)?.label;
+  const turnLabel = gameId === 'snake' ? '1 rota' : gameId === 'breakout' ? '1 rebote' : gameId === 'tetris' ? '1 peça' : '1 jogada';
 
   const handleModelSelectChange = (value: string) => {
     if (value === CUSTOM_MODEL_VALUE) {
@@ -230,14 +212,6 @@ export function AiLogPanel({
     }
     setModelDraft(value);
     onChangeConfig({ model: value });
-  };
-
-  const handleModelDraftChange = (value: string) => {
-    setModelDraft(value);
-    const trimmed = value.trim();
-    if (trimmed.length > 0) {
-      onChangeConfig({ model: trimmed });
-    }
   };
 
   const handleModelDraftBlur = () => {
@@ -257,15 +231,7 @@ export function AiLogPanel({
     }
     if (trimmed !== config.lmStudioUrl) {
       onChangeConfig({ lmStudioUrl: trimmed });
-    }
-    onRefreshLmStudio(trimmed);
-  };
-
-  const handleLmModelDraftChange = (value: string) => {
-    setLmModelDraft(value);
-    const trimmed = value.trim();
-    if (trimmed.length > 0) {
-      onChangeConfig({ lmStudioModel: trimmed });
+      onRefreshLmStudio(trimmed);
     }
   };
 
@@ -310,11 +276,11 @@ export function AiLogPanel({
   };
 
   return (
-    <section className="ai-panel" aria-label="Painel do Agente IA">
+    <section className="ai-panel" aria-label="Painel do Agente IA" data-compact={config.enabled && !controlsOpen}>
       <header className="ai-panel-header">
         <div className="ai-panel-heading">
           <BotIcon size={15} className="ai-panel-icon" />
-          <h2 className="ai-panel-title">AGENTE IA</h2>
+          <h2 className="ai-panel-title">{controlsOpen ? 'Agente IA' : providerLabel}</h2>
           <span className="ai-status-pill" data-status={status}>
             <span className="ai-status-dot" aria-hidden="true" />
             {RUNTIME_STATUS_LABEL[status]}
@@ -322,6 +288,17 @@ export function AiLogPanel({
         </div>
 
         <div className="ai-panel-header-actions">
+          <button
+            type="button"
+            className="ai-icon-btn ai-settings-btn"
+            onClick={() => setControlsOpen(!controlsOpen)}
+            aria-expanded={controlsOpen}
+            aria-label="Ajustes da IA"
+            title="Ajustes da IA"
+          >
+            <SettingsIcon size={15} />
+            <span>Ajustes</span>
+          </button>
           <button
             type="button"
             className="ai-icon-btn"
@@ -348,26 +325,35 @@ export function AiLogPanel({
         <button
           type="button"
           className={config.enabled ? 'btn btn-compact ai-toggle-btn ai-toggle-active' : 'btn btn-primary btn-compact ai-toggle-btn'}
-          onClick={onToggleEnabled}
+          onClick={() => {
+            if (!config.enabled) setControlsOpen(false);
+            onToggleEnabled();
+          }}
           aria-pressed={config.enabled}
         >
           {config.enabled ? <PauseIcon size={13} /> : <PlayIcon size={13} />}
-          {config.enabled ? 'Pausar IA' : 'Ativar IA'}
+          {config.enabled ? 'Desativar IA' : 'Ativar IA'}
         </button>
 
-        <button
-          type="button"
-          className="btn btn-secondary btn-compact ai-step-btn"
-          onClick={onTriggerSingleMove}
-          disabled={isBusy}
-          title="Executar 1 jogada da IA"
-        >
-          <StepForwardIcon size={14} />
-          1 jogada
-        </button>
+        {config.enabled ? (
+          <span className="ai-mode-label">
+            {config.realTimeGravity ? 'Tempo real' : 'Por turnos'}
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-secondary btn-compact ai-step-btn"
+            onClick={onTriggerSingleMove}
+            disabled={isBusy}
+            title="Executar 1 jogada da IA"
+          >
+            <StepForwardIcon size={14} />
+            {turnLabel}
+          </button>
+        )}
       </div>
 
-      <div className="ai-controls">
+      <div className="ai-controls" hidden={!controlsOpen}>
         <div
           className="ai-segmented ai-segmented-5"
           role="group"
@@ -470,7 +456,7 @@ export function AiLogPanel({
                   type="text"
                   className="ai-input"
                   value={lmModelDraft}
-                  onChange={(e) => handleLmModelDraftChange(e.target.value)}
+                  onChange={(e) => setLmModelDraft(e.target.value)}
                   onBlur={handleLmModelDraftBlur}
                   placeholder="jebadiah-4b-v2"
                   spellCheck={false}
@@ -522,7 +508,7 @@ export function AiLogPanel({
 
             <div className="ai-decisions-info">
               <span className="ai-decisions-badge">{DECISIONS_MODEL}</span>
-              <span className="ai-decisions-meta">POST /v1/decisions · 0 output tokens</span>
+              <span className="ai-decisions-meta">OpenAI Decisions</span>
             </div>
           </div>
         )}
@@ -546,7 +532,7 @@ export function AiLogPanel({
 
             <div className="ai-decisions-info">
               <span className="ai-decisions-badge">{geminiDecisionsModel}</span>
-              <span className="ai-decisions-meta">POST /v1beta/decisions · 0 output tokens</span>
+              <span className="ai-decisions-meta">Gemini Decisions</span>
             </div>
           </div>
         )}
@@ -594,7 +580,7 @@ export function AiLogPanel({
                   type="text"
                   className="ai-input"
                   value={modelDraft}
-                  onChange={(e) => handleModelDraftChange(e.target.value)}
+                  onChange={(e) => setModelDraft(e.target.value)}
                   onBlur={handleModelDraftBlur}
                   placeholder="slug do modelo"
                   spellCheck={false}
@@ -628,30 +614,34 @@ export function AiLogPanel({
         )}
 
         <div className="ai-timing-block">
-          <label htmlFor={realTimeId} className="ai-checkbox-row">
-            <div className="ai-checkbox-copy">
-              <span className="ai-checkbox-title">Tempo real</span>
-              <span className="ai-checkbox-hint">
-                {gameId === 'snake'
-                  ? 'Avanço contínuo enquanto pensa'
-                  : gameId === 'breakout'
-                    ? 'Bola em movimento enquanto pensa'
-                    : gameId === 'tetris' ? 'Gravidade ativa enquanto pensa' : 'O jogo continua enquanto a IA decide.'}
-              </span>
-            </div>
-            <input
-              id={realTimeId}
-              type="checkbox"
-              className="checkbox-input"
-              checked={config.realTimeGravity}
-              onChange={(e) => onChangeConfig({ realTimeGravity: e.target.checked })}
-            />
-          </label>
+          <div className="ai-segmented ai-segmented-2" role="group" aria-label="Ritmo da partida">
+            <button
+              type="button"
+              className="ai-segmented-btn"
+              aria-pressed={!config.realTimeGravity}
+              onClick={() => onChangeConfig({ realTimeGravity: false })}
+            >
+              Por turnos
+            </button>
+            <button
+              type="button"
+              className="ai-segmented-btn"
+              aria-pressed={config.realTimeGravity}
+              onClick={() => onChangeConfig({ realTimeGravity: true })}
+            >
+              Tempo real
+            </button>
+          </div>
+          <span className="ai-mode-hint">
+            {config.realTimeGravity
+              ? 'O jogo continua enquanto a IA decide.'
+              : 'O jogo espera a decisão da IA.'}
+          </span>
 
-          {(gameId === 'tetris' || gameId === 'snake') && (
+          {gameId === 'tetris' && (
             <div className="ai-speed-row">
               <label htmlFor={speedId} className="ai-field-label">
-                Ritmo
+                Intervalo entre ações
               </label>
               <input
                 id={speedId}
@@ -682,7 +672,7 @@ export function AiLogPanel({
         </div>
         <div
           className="ai-telemetry-cell"
-          title="Turnos em que a peça travou antes da resposta chegar"
+          title="Decisões que chegaram tarde demais para a jogada"
         >
           <span className="ai-telemetry-label">Perdidas</span>
           <span
@@ -710,187 +700,199 @@ export function AiLogPanel({
         </div>
 
         <div className="ai-log-stream" role="log" aria-live="polite" aria-relevant="additions text">
-          {orderedLogs.length === 0 ? (
+          {logs.length === 0 ? (
             <div className="ai-log-empty">
               <TerminalIcon size={18} className="ai-log-empty-icon" />
               <p className="ai-log-empty-text">
-                Ative a IA ou clique em 1 jogada para acompanhar as decisões ao vivo.
+                Ative a IA para jogar em sequência ou teste uma jogada.
               </p>
             </div>
           ) : (
-            orderedLogs.map((entry) => {
-              const badgeLabel = entry.badgeLabel ?? entry.piece;
-              const badgeColor =
-                entry.badgeLabel !== undefined
-                  ? (entry.badgeColor ?? '#4ADE80')
-                  : PIECE_PALETTE[entry.piece].fill;
-              const isHexColor = /^#[0-9a-fA-F]{6}$/.test(badgeColor);
-              const move = entry.chosenMove;
-              const decision = entry.decision;
-              const metaChips = entry.metaChips;
-              const hasGenericMeta = metaChips !== undefined && metaChips.length > 0;
-              const actionLabels = entry.actionLabels;
-              const hasActionLabels = actionLabels !== undefined && actionLabels.length > 0;
-              const winnerMoveId = move?.id ?? decision?.moveId ?? null;
-
-              return (
-                <article
-                  key={entry.id}
-                  className="ai-log-card"
-                  data-status={entry.status}
-                >
-                  <div className="ai-log-top">
-                    <div className="ai-log-identity">
-                      <span className="ai-log-turn tabular">#{entry.turn}</span>
-                      <span
-                        className="ai-piece-badge"
-                        style={{
-                          color: badgeColor,
-                          borderColor: isHexColor ? `${badgeColor}66` : badgeColor,
-                          backgroundColor: isHexColor ? `${badgeColor}1F` : 'var(--bg-panel)',
-                        }}
-                      >
-                        {badgeLabel}
-                      </span>
-                      <span className="ai-entry-status" data-status={entry.status}>
-                        {LOG_STATUS_LABEL[entry.status]}
-                      </span>
-                    </div>
-                    <span className="ai-log-latency tabular">
-                      {formatLatency(entry, now)}
-                    </span>
-                  </div>
-
-                  {hasGenericMeta ? (
-                    <div className="ai-log-meta">
-                      {metaChips.map((chip, idx) => (
-                        <span key={`${entry.id}-meta-${idx}`} className="ai-meta-chip tabular">
-                          {chip}
-                        </span>
-                      ))}
-                      {decision !== null && (
-                        <span className="ai-goal-tag" data-goal={decision.goal}>
-                          {(gameId === 'snake'
-                            ? SNAKE_GOAL_LABEL
-                            : gameId === 'breakout'
-                              ? BREAKOUT_GOAL_LABEL
-                              : gameId === 'tetris' ? GOAL_LABEL : ARCADE_GOAL_LABEL)[decision.goal]}
-                        </span>
-                      )}
-                    </div>
-                  ) : (
-                    move !== null && (
-                      <div className="ai-log-meta">
-                        {move.useHold && (
-                          <span className="ai-meta-chip ai-meta-hold">Hold</span>
-                        )}
-                        <span className="ai-meta-chip tabular">Rot {move.rotation}</span>
-                        <span className="ai-meta-chip tabular">
-                          Col {getDisplayColumn(move.piece, move.rotation, move.targetX)}
-                        </span>
-                        {move.linesCleared > 0 && (
-                          <span className="ai-meta-chip ai-meta-lines tabular">
-                            +{move.linesCleared}L
-                          </span>
-                        )}
-                        {decision !== null && (
-                          <span className="ai-goal-tag" data-goal={decision.goal}>
-                            {GOAL_LABEL[decision.goal]}
-                          </span>
-                        )}
-                      </div>
-                    )
-                  )}
-
-                  {hasActionLabels ? (
-                    <div className="ai-log-actions" aria-label="Sequência de ações">
-                      {actionLabels.map((label, idx) => (
-                        <span key={`${entry.id}-act-${idx}`} className="ai-action-chip">
-                          {label}
-                        </span>
-                      ))}
-                    </div>
-                  ) : (
-                    entry.actions.length > 0 && (
-                      <div className="ai-log-actions" aria-label="Sequência de ações">
-                        {entry.actions.map((action, idx) => (
-                          <span key={`${entry.id}-${idx}-${action}`} className="ai-action-chip">
-                            {ACTION_SYMBOLS[action]}
-                          </span>
-                        ))}
-                      </div>
-                    )
-                  )}
-
-                  {entry.metrics !== null && entry.metrics.topProbabilities.length > 0 && (
-                    <div className="ai-prob-block" aria-label="Probabilidades das jogadas">
-                      <div className="ai-prob-summary">
-                        <span className="ai-prob-stat tabular">
-                          Confiança {Math.round(entry.metrics.confidence * 100)}%
-                        </span>
-                        {entry.metrics.dangerProbability !== null && (
-                          <span
-                            className="ai-prob-stat tabular"
-                            data-danger={entry.metrics.dangerProbability >= 0.6}
-                          >
-                            Risco {Math.round(entry.metrics.dangerProbability * 100)}%
-                          </span>
-                        )}
-                        {entry.metrics.cachedTokens > 0 && (
-                          <span className="ai-prob-stat tabular">
-                            Cache {entry.metrics.cachedTokens}
-                          </span>
-                        )}
-                      </div>
-                      <div className="ai-prob-bars">
-                        {entry.metrics.topProbabilities.map((item) => {
-                          const pct = Math.round(item.probability * 100);
-                          const isWinner = winnerMoveId !== null && item.moveId === winnerMoveId;
-                          return (
-                            <div
-                              key={`${entry.id}-prob-${item.moveId}`}
-                              className="ai-prob-row"
-                              data-winner={isWinner}
-                            >
-                              <span className="ai-prob-label">{item.label}</span>
-                              <span className="ai-prob-track" aria-hidden="true">
-                                <span
-                                  className="ai-prob-fill"
-                                  style={{ width: `${Math.max(2, pct)}%` }}
-                                />
-                              </span>
-                              <span className="ai-prob-pct tabular">{pct}%</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {entry.status === 'error' ? (
-                    <p className="ai-log-text ai-log-text-error">
-                      {entry.errorMessage ?? 'Erro ao consultar o modelo.'}
-                    </p>
-                  ) : entry.status === 'stale' ? (
-                    <p className="ai-log-text ai-log-text-stale">
-                      {entry.errorMessage ?? 'Peça travou antes da resposta.'}
-                    </p>
-                  ) : decision !== null && decision.reason.length > 0 ? (
-                    <p className="ai-log-text">{decision.reason}</p>
-                  ) : entry.streamText.length > 0 ? (
-                    <p className="ai-log-text ai-log-stream-text">
-                      {entry.streamText}
-                      {entry.status === 'thinking' && (
-                        <span className="ai-stream-cursor" aria-hidden="true" />
-                      )}
-                    </p>
-                  ) : null}
-                </article>
-              );
-            })
+            logs.map((entry) => <AiLogCard key={entry.id} entry={entry} gameId={gameId} />)
           )}
         </div>
       </div>
     </section>
   );
 }
+
+const AiLogCard = memo(function AiLogCard({ entry, gameId }: {
+  readonly entry: AiLogEntry;
+  readonly gameId: GameId;
+}) {
+  const [now, setNow] = useState(() => performance.now());
+
+  useEffect(() => {
+    if (entry.status !== 'thinking') return;
+    const timer = window.setInterval(() => setNow(performance.now()), 100);
+    return () => window.clearInterval(timer);
+  }, [entry.status]);
+
+  const badgeLabel = entry.badgeLabel ?? entry.piece;
+  const badgeColor =
+    entry.badgeLabel !== undefined
+      ? (entry.badgeColor ?? '#4ADE80')
+      : PIECE_PALETTE[entry.piece].fill;
+  const isHexColor = /^#[0-9a-fA-F]{6}$/.test(badgeColor);
+  const move = entry.chosenMove;
+  const decision = entry.decision;
+  const metaChips = entry.metaChips;
+  const hasGenericMeta = metaChips !== undefined && metaChips.length > 0;
+  const actionLabels = entry.actionLabels;
+  const hasActionLabels = actionLabels !== undefined && actionLabels.length > 0;
+  const winnerMoveId = move?.id ?? decision?.moveId ?? null;
+
+  return (
+    <article
+      className="ai-log-card"
+      data-status={entry.status}
+    >
+      <div className="ai-log-top" title={entry.model}>
+        <div className="ai-log-identity">
+          <span className="ai-log-turn tabular">#{entry.turn}</span>
+          <span
+            className="ai-piece-badge"
+            style={{
+              color: badgeColor,
+              borderColor: isHexColor ? `${badgeColor}66` : badgeColor,
+              backgroundColor: isHexColor ? `${badgeColor}1F` : 'var(--bg-panel)',
+            }}
+          >
+            {badgeLabel}
+          </span>
+          <span className="ai-entry-status" data-status={entry.status}>
+            {LOG_STATUS_LABEL[entry.status]}
+          </span>
+        </div>
+        <span className="ai-log-latency tabular">
+          {formatLatency(entry, now)}
+        </span>
+      </div>
+
+      {hasGenericMeta ? (
+        <div className="ai-log-meta">
+          {metaChips.map((chip, idx) => (
+            <span key={`${entry.id}-meta-${idx}`} className="ai-meta-chip tabular">
+              {chip}
+            </span>
+          ))}
+          {decision !== null && (
+            <span className="ai-goal-tag" data-goal={decision.goal}>
+              {(gameId === 'snake'
+                ? SNAKE_GOAL_LABEL
+                : gameId === 'breakout'
+                  ? BREAKOUT_GOAL_LABEL
+                  : gameId === 'tetris' ? GOAL_LABEL : ARCADE_GOAL_LABEL)[decision.goal]}
+            </span>
+          )}
+        </div>
+      ) : (
+        move !== null && (
+          <div className="ai-log-meta">
+            {move.useHold && (
+              <span className="ai-meta-chip ai-meta-hold">Hold</span>
+            )}
+            <span className="ai-meta-chip tabular">Rot {move.rotation}</span>
+            <span className="ai-meta-chip tabular">
+              Col {getDisplayColumn(move.piece, move.rotation, move.targetX)}
+            </span>
+            {move.linesCleared > 0 && (
+              <span className="ai-meta-chip ai-meta-lines tabular">
+                +{move.linesCleared}L
+              </span>
+            )}
+            {decision !== null && (
+              <span className="ai-goal-tag" data-goal={decision.goal}>
+                {GOAL_LABEL[decision.goal]}
+              </span>
+            )}
+          </div>
+        )
+      )}
+
+      {hasActionLabels ? (
+        <div className="ai-log-actions" aria-label="Sequência de ações">
+          {actionLabels.map((label, idx) => (
+            <span key={`${entry.id}-act-${idx}`} className="ai-action-chip">
+              {label}
+            </span>
+          ))}
+        </div>
+      ) : (
+        entry.actions.length > 0 && (
+          <div className="ai-log-actions" aria-label="Sequência de ações">
+            {entry.actions.map((action, idx) => (
+              <span key={`${entry.id}-${idx}-${action}`} className="ai-action-chip">
+                {ACTION_SYMBOLS[action]}
+              </span>
+            ))}
+          </div>
+        )
+      )}
+
+      {entry.metrics !== null && entry.metrics.topProbabilities.length > 0 && (
+        <div className="ai-prob-block" aria-label="Probabilidades das jogadas">
+          <div className="ai-prob-summary">
+            <span className="ai-prob-stat tabular">
+              Confiança {Math.round(entry.metrics.confidence * 100)}%
+            </span>
+            {entry.metrics.dangerProbability !== null && (
+              <span
+                className="ai-prob-stat tabular"
+                data-danger={entry.metrics.dangerProbability >= 0.6}
+              >
+                Risco {Math.round(entry.metrics.dangerProbability * 100)}%
+              </span>
+            )}
+            {entry.metrics.cachedTokens > 0 && (
+              <span className="ai-prob-stat tabular">
+                Cache {entry.metrics.cachedTokens}
+              </span>
+            )}
+          </div>
+          <div className="ai-prob-bars">
+            {entry.metrics.topProbabilities.map((item) => {
+              const pct = Math.round(item.probability * 100);
+              const isWinner = winnerMoveId !== null && item.moveId === winnerMoveId;
+              return (
+                <div
+                  key={`${entry.id}-prob-${item.moveId}`}
+                  className="ai-prob-row"
+                  data-winner={isWinner}
+                >
+                  <span className="ai-prob-label">{item.label}</span>
+                  <span className="ai-prob-track" aria-hidden="true">
+                    <span
+                      className="ai-prob-fill"
+                      style={{ width: `${Math.max(2, pct)}%` }}
+                    />
+                  </span>
+                  <span className="ai-prob-pct tabular">{pct}%</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {entry.status === 'error' ? (
+        <p className="ai-log-text ai-log-text-error">
+          {entry.errorMessage ?? 'Erro ao consultar o modelo.'}
+        </p>
+      ) : entry.status === 'stale' ? (
+        <p className="ai-log-text ai-log-text-stale">
+          {entry.errorMessage ?? 'Peça travou antes da resposta.'}
+        </p>
+      ) : decision !== null && decision.reason.length > 0 ? (
+        <p className="ai-log-text">{decision.reason}</p>
+      ) : entry.streamText.length > 0 ? (
+        <p className="ai-log-text ai-log-stream-text">
+          {entry.streamText}
+          {entry.status === 'thinking' && (
+            <span className="ai-stream-cursor" aria-hidden="true" />
+          )}
+        </p>
+      ) : null}
+    </article>
+  );
+});
