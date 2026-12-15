@@ -1,11 +1,12 @@
 import { DECISIONS_MODEL, GEMINI_DECISIONS_MODEL, type AiConfig, type AiDecisionMetrics, type AiTokenUsage } from '../../ai/types';
-import { parseIndexedDecision, postDecisionsRequest, runSseDecisionStream } from '../../platform/aiTransport';
+import { extractEarlyIndexedMoveId, parseIndexedDecision, postDecisionsRequest, runSseDecisionStream } from '../../platform/aiTransport';
 import type { GenericAiDecideRequest } from '../../platform/types';
 import type { Fusion } from './Fusion';
 import type { Orbit } from './Orbit';
 import type { Rally } from './Rally';
 
 export type ArcadeGame = Rally | Fusion | Orbit;
+export type ArcadeChoice = ReturnType<ArcadeGame['choices']>[number];
 
 const guides = {
   pong: 'Vença com 9 pontos. Escolha uma defesa alcançável e mire nos cantos ou no bônus duplo.',
@@ -19,8 +20,11 @@ export async function decide(
   config: AiConfig,
   signal: AbortSignal,
   geminiModel = GEMINI_DECISIONS_MODEL,
+  onEarlyChoice?: (choice: ArcadeChoice) => void,
 ) {
   const { provider } = config;
+  const validIds = new Set(choices.keys());
+  let earlyId: number | null = null;
   let model = 'Local';
   let usage: AiTokenUsage | null = null;
   let metrics: AiDecisionMetrics | null = null;
@@ -57,7 +61,12 @@ export async function decide(
       const endpoint = provider === 'lmstudio' ? '/api/ai/lmstudio/decide' : '/api/ai/decide';
       await runSseDecisionStream(endpoint, payload, signal, {
         shouldStop: () => signal.aborted,
-        onDelta: chunk => { text += chunk; },
+        onDelta: chunk => {
+          text += chunk;
+          if (!onEarlyChoice || earlyId !== null) return;
+          earlyId = extractEarlyIndexedMoveId(text, validIds);
+          if (earlyId !== null) onEarlyChoice(choices[earlyId]!);
+        },
         onReasoning: () => {},
         onUsage: value => { usage = value; },
         onDone: done => {
@@ -72,7 +81,10 @@ export async function decide(
       if (error) throw new Error(error);
     }
   }
-  const decision = parseIndexedDecision(raw, new Set(choices.keys()), 'Jogada selecionada pela IA.');
+  let decision = parseIndexedDecision(raw, validIds, 'Jogada selecionada pela IA.');
+  if (earlyId !== null && decision?.moveId !== earlyId) {
+    decision = { moveId: earlyId, goal: 'clear', reason: 'A resposta final divergiu da jogada antecipada.' };
+  }
   if (!decision) throw new Error('A IA devolveu uma jogada inválida.');
   return { choice: choices[decision.moveId]!, decision, model, usage, metrics };
 }

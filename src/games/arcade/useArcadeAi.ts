@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_AI_CONFIG, type AiConfig, type AiLogEntry, type AiSnapshot } from '../../ai/types';
 import { fetchAiServerStatus, fetchLmStudioCatalog } from '../../platform/aiTransport';
 import { getGameMeta } from '../registry';
-import { decide, type ArcadeGame } from './decision';
+import { decide, type ArcadeChoice, type ArcadeGame } from './decision';
 
 const emptyHistory = {
   logs: [], completedMoves: 0, staleTurns: 0, avgLatencyMs: null, totalTokens: { input: 0, output: 0 },
@@ -77,20 +77,29 @@ export function useArcadeAi() {
       model: config.provider, status: 'thinking', latencyMs: null, tokens: null, decision: null,
       metrics: null, chosenMove: null, actions: [], streamText: '', errorMessage: null,
     };
+    let appliedAt: number | null = null;
+    function apply(choice: ArcadeChoice) {
+      if (appliedAt !== null || controller.signal.aborted || game.ended || game.turn !== state.turn) return;
+      if (typeof choice.target === 'number') state.target = choice.target;
+      else if (game.id === '2048') {
+        game.move(choice.target);
+        state.nextAt = performance.now() + 185;
+      }
+      appliedAt = performance.now();
+      state.single = false;
+    }
+
     set(s => ({ ...s, status: 'thinking' }));
     try {
-      const result = await decide(game, choices, config, controller.signal, snapshot.geminiDecisionsModel);
+      const result = await decide(game, choices, config, controller.signal, snapshot.geminiDecisionsModel, choice => {
+        apply(choice);
+        if (appliedAt !== null) set(s => ({ ...s, status: 'executing' }));
+      });
       if (controller.signal.aborted) return;
-      const stale = game.turn !== state.turn || game.ended;
       const { choice, decision, model, usage, metrics } = result;
-      if (!stale) {
-        if (typeof choice.target === 'number') state.target = choice.target;
-        else if (game.id === '2048') {
-          game.move(choice.target);
-          state.nextAt = performance.now() + 185;
-        }
-      }
-      const latencyMs = Math.round(performance.now() - startedAt);
+      apply(choice);
+      const stale = appliedAt === null;
+      const latencyMs = Math.round((appliedAt ?? performance.now()) - startedAt);
       const log: AiLogEntry = { ...entry, model, status: stale ? 'stale' : 'done', decision,
         metrics, tokens: usage, latencyMs, actionLabels: [choice.label] };
       set(s => ({
@@ -120,7 +129,9 @@ export function useArcadeAi() {
         performance.now() >= state.nextAt && !game.ended) {
       void request(game);
     }
-    return { waiting: !!state.pending && !config.realTimeGravity, target: state.target };
+    const waiting = !!state.pending && !config.realTimeGravity && state.target === null &&
+      (config.enabled || state.single);
+    return { waiting, target: state.target };
   }
 
   return {
